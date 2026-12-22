@@ -157,7 +157,7 @@ cd SEGAGTOnline-Recomp
 
 `build.bat` richiama [build.ps1](build.ps1). Produce **`build\SegaGTOnlineRecomp.exe`** e **`build\libstw.dll.a`**. La libreria di importazione serve per collegare `lifted.dll` al runtime. Puoi anche aprire direttamente `Play.bat` dopo il clone per compilare l'EXE se manca.
 
-Per creare lo ZIP Windows dagli stessi file usati da [GitHub Actions](.github/workflows/ci.yml), esegui questo comando nel clone Git.
+Per creare lo ZIP Windows dagli stessi file usati da [GitHub Actions](https://github.com/Andr995/SEGAGTOnline-Recomp/blob/main/.github/workflows/ci.yml), esegui questo comando nel clone Git.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-windows.ps1 -Zip

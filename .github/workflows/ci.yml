@@ -31,7 +31,7 @@ jobs:
         id: package
         shell: pwsh
         run: .\scripts\package-windows.ps1
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: SegaGTOnline-Recomp-Windows-x64
           path: ${{ steps.package.outputs.path }}/

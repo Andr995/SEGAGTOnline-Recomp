@@ -101,6 +101,9 @@ if ($Static) {
     if ($LASTEXITCODE -ne 0) { throw "Failed linking static SegaGTOnlineRecomp.exe" }
 } else {
     Write-Host "== Building standalone Windows runtime -> $Build\SegaGTOnlineRecomp.exe (+ $Build\libstw.dll.a)"
+    # MinGW's POSIX builds can otherwise require libwinpthread-1.dll just to launch.
+    # This links compiler support only. No translated game objects are included.
+    if ([IO.Path]::GetFileNameWithoutExtension($CC) -match 'gcc$') { $Libs += "-static" }
     & $CC @CFlags -DSTW_RUNTIME `
         "-Wl,--export-all-symbols" `
         "-Wl,--out-implib,$Build/libstw.dll.a" `

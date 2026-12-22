@@ -24,6 +24,10 @@ try {
     Push-Location $stage
     try {
         & .\build.ps1 -CC gcc
+        $imports = & objdump -p build/SegaGTOnlineRecomp.exe
+        if ($LASTEXITCODE) { throw 'Cannot inspect runtime imports.' }
+        $external = $imports | Select-String 'DLL Name:\s+(lib(winpthread|gcc|stdc\+\+|ssp|atomic)|msys-|cygwin)'
+        if ($external) { throw "Non-portable toolchain dependency: $external" }
         foreach ($file in 'build/SegaGTOnlineRecomp.exe','build/libstw.dll.a','build_id.txt','Play.bat','scripts/fetch_oovpa.ps1','runtime/data/supported_xbe.sha256','tools/lift.py','tools/compile_lifted.py') {
             if (!(Test-Path -LiteralPath $file -PathType Leaf) -or !(Get-Item -LiteralPath $file).Length) { throw "Missing $file" }
         }
