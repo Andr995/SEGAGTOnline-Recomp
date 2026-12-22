@@ -1,0 +1,69 @@
+# Library symbol overrides for Sega GT Online (Europe, XDK 1.0.5659).
+0x29273e XInitDevices 8   # jmp thunk to 0x29192c (XInitDevices)
+0x1f0ad0 crt_memmove 0    # MSVC CRT memcpy/memmove (has unresolved negative-index jump tables)
+0x1f2148 crt_longjmp 0    # MSVC CRT longjmp (host+guest stack unwind via RtJmpSlot)
+0x290bc0 xnet_xsum 12     # XNET tcpip_xsum (unrolled computed jump into loop)
+# Core DirectSound object / buffer / stream handlers
+0x225eae DirectSoundCreate
+0x225ba4 DS_CreateSoundBuffer
+0x222d86 DS_Release
+0x222da1 DS_AddRef
+0x222db7 DS_Release
+0x224220 DS_Play
+0x224244 DS_Stop
+0x2242bc DS_GetCurrentPosition
+0x2251d1 DS_SetBufferData
+0x222b6c DS_AddRef
+0x222b8a DS_Release
+0x223817 DS_AddRef
+0x22385e DS_Release
+0x2238ac DS_StreamGetInfo
+0x2239ab DS_StreamGetStatus
+0x2239fc DS_StreamProcess
+0x223913 DS_Silent
+0x223960 DS_StreamFlush
+# Remaining direct .text -> DSOUND entry points (prevent touching MCPX APU registers)
+0x222d81 DS_Silent
+0x222d9c DS_Silent
+0x222dcd DS_Silent
+0x22410b DS_Silent
+0x224132 DS_Silent
+0x22415c DS_Silent
+0x224174 DS_Silent
+0x224190 DS_Silent
+0x2241b0 DS_Silent
+0x2241cc DS_Silent
+0x2241e8 DS_Silent
+0x224204 DS_Silent
+0x22425c DS_Silent
+0x224280 DS_Silent
+0x2242a0 DS_Silent
+0x2242dc DS_Silent
+0x2242f8 DS_Lock
+0x224328 DS_Silent
+0x22432d DS_Silent
+0x224332 DS_Silent
+0x224337 DS_Silent
+0x22433c DS_Silent
+0x224341 DS_Silent
+0x224359 DS_Silent
+0x224840 DS_Silent
+0x224b67 DS_Silent
+0x224b83 DS_Silent
+0x224b9f DS_Silent
+0x224bbb DS_Silent
+0x224bdf DS_Silent
+0x224c03 DS_Silent
+0x224c38 DS_Silent
+0x224c6d DS_Silent
+0x224c91 DS_Silent
+0x2256ac DS_Silent
+0x225bc8 DS_Silent
+0x225bec DS_Silent
+0x225c10 DS_Silent
+0x225c5a DS_Silent
+0x225c8f DS_Silent
+0x225cb3 DS_Silent
+0x225ce8 DS_Silent
+0x225ef5 DirectSoundCreateBuffer
+0x227767 DS_Silent

@@ -1,0 +1,38 @@
+name: Windows x64
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  runtime:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Check Python tools and Windows input
+        shell: pwsh
+        run: |
+          gcc --version
+          python -m compileall -q tools
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force build | Out-Null
+          gcc -O2 -Iruntime tools/test_input_win32.c runtime/input_win32.c -o build/test_input.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\build\test_input.exe
+      - name: Build standalone runtime from indexed sources
+        id: package
+        shell: pwsh
+        run: .\scripts\package-windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SegaGTOnline-Recomp-Windows-x64
+          path: ${{ steps.package.outputs.path }}/
+          if-no-files-found: error

@@ -1,0 +1,1 @@
+# Binary patches applied to Sega GT Online (Europe) default.xbe before lifting.
