@@ -147,6 +147,13 @@ char *psh_to_hlsl(const PshState *s) {
     for (int i = 0; i < 4; i++) {
         if (mode[i] == 0) { sadd(&body, "  float4 t%d = float4(0,0,0,0);\n", i); continue; }
         if (mode[i] == 4) { sadd(&body, "  float4 t%d = pin.t%d;\n", i, i); continue; }        /* PASSTHRU */
+        if (mode[i] == 3) { /* CUBEMAP: all three components select the face. */
+            sadd(&body, "  float4 t%d = float4(0,0,0,0);\n"
+                        "  if (k_tex_flags[%d].y != 0u && dot(pin.t%d.xyz,pin.t%d.xyz)>1e-12)"
+                        " t%d = tex%d.SampleLevel(smp_lin,pin.t%d.xyz,0);\n",
+                 i,i,i,i,i,i,i);
+            continue;
+        }
         if ((mode[i] == 6 || mode[i] == 7) && i >= 1 && input_tex[i] >= 0 && input_tex[i] < i) {   /* BUMPENVMAP(_LUM) */
             int src = input_tex[i];
             sadd(&body, "  float4 t%d = float4(0,0,0,0);\n"
@@ -235,11 +242,10 @@ char *psh_to_hlsl(const PshState *s) {
         "  float4 k_bump_offset[4];\n"
         "  uint   k_alpha_ref;\n"
         "  uint3  k_pad;\n"
-        "};\n"
-        "Texture2D<float4> tex0 : register(t0);\n"
-        "Texture2D<float4> tex1 : register(t1);\n"
-        "Texture2D<float4> tex2 : register(t2);\n"
-        "Texture2D<float4> tex3 : register(t3);\n"
+        "};\n");
+    for (int i=0;i<4;i++)
+        sadd(&out,"Texture%s<float4> tex%d : register(t%d);\n",mode[i]==3?"Cube":"2D",i,i);
+    sadd(&out,
         "SamplerState smp0 : register(s0);\n"
         "SamplerState smp1 : register(s1);\n"
         "SamplerState smp2 : register(s2);\n"
@@ -270,7 +276,7 @@ char *psh_to_hlsl(const PshState *s) {
         "static float4 smpl(Texture2D<float4> t, SamplerState s, float2 uv, uint hq, uint swz) {\n"
         "  if (hq == 3u) {\n"
         "    float4 rect=k_tex_size[3];\n"
-        "    if(all(uv>=rect.xy) && all(uv<rect.zw)) return float4(tex3.SampleLevel(smp_lin,uv,0).rgb,1);\n"
+        "%s"
         "    return float4(sqrt(saturate(t.SampleLevel(smp_lin,uv,0).rgb)),1);\n"
         "  }\n"
         "  if (hq == 0u) return apply_swz(t.Sample(s, uv), swz);\n"
@@ -298,7 +304,9 @@ char *psh_to_hlsl(const PshState *s) {
         "    fragColor.rgb+=sky*gain*(1-saturate(fragColor.rgb));\n"
         "  }\n"
         "  return fragColor;\n"
-        "}\n", decl.p ? decl.p : "", body.p ? body.p : "");
+        "}\n", mode[3]==3 ? "" :
+        "    if(all(uv>=rect.xy) && all(uv<rect.zw)) return float4(tex3.SampleLevel(smp_lin,uv,0).rgb,1);\n",
+        decl.p ? decl.p : "", body.p ? body.p : "");
     free(decl.p); free(body.p);
     return out.p;
 }

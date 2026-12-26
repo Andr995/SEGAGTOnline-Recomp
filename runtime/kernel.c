@@ -200,7 +200,7 @@ static void *tick_thread(void *arg) {
  * protected by the current Windows user. Never replace an unreadable one. */
 static int console_identity(uint8_t *dest) {
     char dir[1200], file[1300], temp[1340];
-    stw_path(dir, sizeof dir, "save");
+    stw_path(dir, sizeof dir, career_save_dir());
     if (stw_mkdir(dir) && errno != EEXIST) return 0;
     snprintf(file, sizeof file, "%s/console.dat", dir);
     if (GetFileAttributesA(file) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND) {

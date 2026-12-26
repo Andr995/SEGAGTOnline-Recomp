@@ -117,7 +117,12 @@ typedef struct {
     uint32_t guest_format;
     ID3D11Texture2D *snapshot;
     ID3D11ShaderResourceView *snapshot_srv;
+    uint64_t face_revision;
 } Target;
+static uint64_t face_epoch;
+static void mark_face(Target *tg) {
+    if ((tg->guest_format & 15) == 3) tg->face_revision = ++face_epoch;
+}
 static Target targets[64];
 static int ntargets;
 static Target *active_ms_target;
@@ -845,6 +850,7 @@ static Target *ensure_color_target(uint32_t addr, uint32_t pitch, uint32_t width
 
     tg->addr = addr; tg->pitch = pitch; tg->w = width; tg->h = height; tg->guest_format = fmt;
     tg->scale = gscale; tg->ms_stale = 1; tg->written = 0; tg->dirty = 0; tg->stale = 0;
+    mark_face(tg);
     upload_1x_from_ram(tg);
     return tg;
 }
@@ -958,6 +964,7 @@ static int clear_target_color(uint32_t addr, uint32_t pitch, uint32_t width, uin
         float c[4] = { ((argb >> 16) & 255) / 255.f, ((argb >> 8) & 255) / 255.f, (argb & 255) / 255.f, ((argb >> 24) & 255) / 255.f };
         ID3D11DeviceContext_ClearRenderTargetView(ctx, tg->hi_rtv, c);
         tg->written = 1; tg->dirty = 1; tg->ms_stale = 1;
+        mark_face(tg);
         draws_unflushed++;
         ok = 1;
     }
@@ -1002,6 +1009,7 @@ int gpu_clear_color_rect(uint32_t addr, uint32_t pitch, uint32_t width, uint32_t
         ID3D11DeviceContext_PSSetConstantBuffers(ctx, 0, 1, &cb_util_fill);
         ID3D11DeviceContext_Draw(ctx, 3, 0);
         tg->written = 1; tg->dirty = 1; tg->ms_stale = 1;
+        mark_face(tg);
         draws_unflushed++;
         ok = 1;
     }
@@ -1014,6 +1022,7 @@ void gpu_cpu_wrote(uint32_t addr, uint32_t bytes) {
     for (int i = 0; i < ntargets; i++)
         if (addr < targets[i].addr + targets[i].pitch * targets[i].h && targets[i].addr < addr + bytes) {
             targets[i].stale = 1;
+            mark_face(&targets[i]);
             targets[i].dirty = 0;
         }
     pthread_mutex_unlock(&gpu_lock);
@@ -1298,6 +1307,92 @@ static ID3D11ShaderResourceView *snapshot_camera(Target *tg) {
     ID3D11DeviceContext_OMSetRenderTargets(ctx, 0, NULL, NULL);
     ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)tg->snapshot, (ID3D11Resource *)tg->hi);
     return tg->snapshot_srv;
+}
+
+/* PAL cars use paired RGB565 environment maps, rendered one square face
+ * at a time (+X,-X,+Y,-Y,+Z,-Z). Sampling the first face as a 2D image
+ * repeats pieces of the scenery across windows and curved panels. */
+typedef struct {
+    ID3D11Texture2D *tex;
+    ID3D11ShaderResourceView *view;
+    uint32_t addr, width, size, frame;
+    uint64_t revision[6], epoch, age;
+} CarCube;
+
+static ID3D11ShaderResourceView *car_cube(const GpuTex *t) {
+    static CarCube cache[12];
+    static uint64_t clock;
+    unsigned w=t->width, size=SCL(w);
+    if (!t->cube || t->format!=5 || t->height!=w || (w!=64 && w!=128) || t->mip_levels>1)
+        return NULL;
+    CarCube *c=cache;
+    for (unsigned i=0;i<ARRAYSIZE(cache);i++) {
+        if (cache[i].tex && cache[i].addr==t->addr && cache[i].width==w && cache[i].size==size) {
+            c=&cache[i];
+            break;
+        }
+        if (cache[i].age<c->age) c=&cache[i];
+    }
+    if (!c->tex || c->addr!=t->addr || c->width!=w || c->size!=size) {
+        if (c->view) ID3D11ShaderResourceView_Release(c->view);
+        if (c->tex) ID3D11Texture2D_Release(c->tex);
+        memset(c,0,sizeof *c);
+        D3D11_TEXTURE2D_DESC desc={0};
+        desc.Width=desc.Height=size;
+        desc.ArraySize=6;
+        desc.MipLevels=desc.SampleDesc.Count=1;
+        desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        desc.MiscFlags=D3D11_RESOURCE_MISC_TEXTURECUBE;
+        if (FAILED(ID3D11Device_CreateTexture2D(dev,&desc,NULL,&c->tex))) return NULL;
+        D3D11_SHADER_RESOURCE_VIEW_DESC view={0};
+        view.Format=desc.Format;
+        view.ViewDimension=D3D11_SRV_DIMENSION_TEXTURECUBE;
+        view.TextureCube.MipLevels=1;
+        if (FAILED(ID3D11Device_CreateShaderResourceView(dev,(ID3D11Resource*)c->tex,&view,&c->view))) {
+            ID3D11Texture2D_Release(c->tex);
+            c->tex=NULL;
+            return NULL;
+        }
+        c->addr=t->addr; c->width=w; c->size=size;
+    }
+    unsigned frame=nv2a_frame_count();
+    if (c->age && c->epoch==face_epoch && c->frame==frame) { c->age=++clock; return c->view; }
+    int copying=0;
+    for (unsigned i=0;i<6;i++) {
+        unsigned addr=t->addr+i*w*w*2;
+        Target *face=find_target(addr);
+        int gpu=face && face->hi && face->w==w && face->h==w && face->scale==gscale &&
+                (face->guest_format&15)==3 && !face->stale;
+        if (gpu && c->revision[i] && c->revision[i]==face->face_revision) continue;
+        if (!copying) {
+            unbind_ps_srvs();
+            ID3D11DeviceContext_OMSetRenderTargets(ctx,0,NULL,NULL);
+            copying=1;
+        }
+        if (gpu) {
+            ID3D11DeviceContext_CopySubresourceRegion(ctx,(ID3D11Resource*)c->tex,i,0,0,0,
+                                                     (ID3D11Resource*)face->hi,0,NULL);
+            c->revision[i]=face->face_revision;
+        } else {
+            /* A face may only exist in guest memory after a scene change. */
+            uint32_t *pixels=decode_level(t,addr,w,w);
+            if (!pixels) return NULL;
+            if (size!=w) {
+                uint32_t *large=malloc(size*size*4);
+                if (!large) { free(pixels); return NULL; }
+                for (unsigned y=0;y<size;y++) for (unsigned x=0;x<size;x++)
+                    large[y*size+x]=pixels[(y*w/size)*w+x*w/size];
+                free(pixels);
+                pixels=large;
+            }
+            ID3D11DeviceContext_UpdateSubresource(ctx,(ID3D11Resource*)c->tex,i,NULL,pixels,size*4,0);
+            free(pixels);
+            c->revision[i]=0;
+        }
+    }
+    c->epoch=face_epoch; c->frame=frame; c->age=++clock;
+    return c->view;
 }
 
 static ID3D11ShaderResourceView *target_texture(const GpuTex *t, int *needs_end_pass) {
@@ -1897,7 +1992,13 @@ void gpu_draw(const GpuDraw *d_in) {
         k.tex_flags[i][0] = d->tex[i].normalized;
         k.tex_flags[i][1] = use;
         const uint32_t *tile=NULL;
-        srvs[i] = use ? get_texture(&d->tex[i], &needs_end_pass, i==0 ? &tile : NULL) : white_srv;
+        if (mode==3) {
+            srvs[i] = use ? car_cube(&d->tex[i]) : NULL;
+            k.tex_flags[i][1] = srvs[i]!=NULL;
+            tex_was_alias=tex_alias_swz=0;
+        } else {
+            srvs[i] = use ? get_texture(&d->tex[i], &needs_end_pass, i==0 ? &tile : NULL) : white_srv;
+        }
         if (i==0 && opaque && use_dxr)
             dxr_collect(d,nv2a_frame_count(),lighting.fx,lighting.fy,tile);
         k.tex_flags[i][2] = (use && tex_was_alias && q_bloomhq && gscale > 4 && d->width > d->tex[i].width && d->tex[i].width <= 320) ? 1 : 0;
@@ -1954,6 +2055,7 @@ void gpu_draw(const GpuDraw *d_in) {
     }
     tg->written = 1;
     tg->dirty = 1;
+    mark_face(tg);
     if (!use_ms) tg->ms_stale = 1;
 
     uint32_t hw = scaled_x(d->width, d->width, d->height), hh = scaled_y(d->height,d->width,d->height);
@@ -1994,19 +2096,23 @@ void gpu_draw(const GpuDraw *d_in) {
         D3D11_MAP mtype = D3D11_MAP_WRITE_NO_OVERWRITE;
         if (vbuf_off + aligned > VRING_VERTS_BYTES) { vbuf_off = 0; mtype = D3D11_MAP_WRITE_DISCARD; }
         D3D11_MAPPED_SUBRESOURCE ms;
-        if (SUCCEEDED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)vbuf_ring, 0, mtype, 0, &ms))) {
-            memcpy((uint8_t *)ms.pData + vbuf_off, d->verts, vbytes);
-            ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)vbuf_ring, 0);
+        if (FAILED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)vbuf_ring, 0, mtype, 0, &ms))) {
+            pthread_mutex_unlock(&gpu_lock);
+            return;
         }
+        memcpy((uint8_t *)ms.pData + vbuf_off, d->verts, vbytes);
+        ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)vbuf_ring, 0);
         vbase_elem = (uint32_t)(vbuf_off / 16);
         vbuf_off += aligned;
     } else {
         if (vbytes > (4u << 20)) { pthread_mutex_unlock(&gpu_lock); return; }
         D3D11_MAPPED_SUBRESOURCE ms;
-        if (SUCCEEDED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)vbuf_ring, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
-            memcpy(ms.pData, d->verts, vbytes);
-            ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)vbuf_ring, 0);
+        if (FAILED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)vbuf_ring, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
+            pthread_mutex_unlock(&gpu_lock);
+            return;
         }
+        memcpy(ms.pData, d->verts, vbytes);
+        ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)vbuf_ring, 0);
         vbase_elem = 0;
     }
 
@@ -2017,10 +2123,12 @@ void gpu_draw(const GpuDraw *d_in) {
         D3D11_MAP mtype = D3D11_MAP_WRITE_NO_OVERWRITE;
         if (ibuf_off + aligned > VRING_IDX_BYTES) { ibuf_off = 0; mtype = D3D11_MAP_WRITE_DISCARD; }
         D3D11_MAPPED_SUBRESOURCE ms;
-        if (SUCCEEDED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)ibuf_ring, 0, mtype, 0, &ms))) {
-            memcpy((uint8_t *)ms.pData + ibuf_off, d->indices, ibytes);
-            ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)ibuf_ring, 0);
+        if (FAILED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)ibuf_ring, 0, mtype, 0, &ms))) {
+            pthread_mutex_unlock(&gpu_lock);
+            return;
         }
+        memcpy((uint8_t *)ms.pData + ibuf_off, d->indices, ibytes);
+        ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)ibuf_ring, 0);
         start_index = (uint32_t)(ibuf_off / 4);
         ibuf_off += aligned;
     }

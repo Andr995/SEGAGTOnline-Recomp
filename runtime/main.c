@@ -303,6 +303,10 @@ static void start_windowed(void) {                            /* called by the w
 }
 
 int main(int argc, char **argv) {
+#ifdef STW_CAREER_TEST
+    extern int test_career(void);
+    return test_career();
+#endif
 #ifdef _WIN32
     timeBeginPeriod(1);
     AddVectoredExceptionHandler(1, win_veh_handler);

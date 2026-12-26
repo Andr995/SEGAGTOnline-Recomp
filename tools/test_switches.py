@@ -17,6 +17,12 @@ class SwitchTests(unittest.TestCase):
     def test_race_callback_after_table(self):
         self.assertTrue(lift.prologue_at(self.img, self.base, 0x1252B0))
 
+    def test_career_callback_after_table(self):
+        target = struct.unpack_from("<I", self.img, 0xC5E95 - self.base)[0]
+        self.assertEqual(target, 0xC0FC0)
+        self.assertTrue(lift.prologue_at(self.img, self.base, target))
+        self.assertFalse(lift.prologue_at(self.img, self.base, target - 4))
+
     def test_guest_tables(self):
         # start of block, indirect jump, table address, number of slots
         cases = [

@@ -10,6 +10,19 @@ permissions:
   contents: read
 
 jobs:
+  career:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Test career credits and isolated saves without game data
+        shell: pwsh
+        run: |
+          .\build.ps1 -TestCareer
+          .\build\career-test\SegaGTOnlineRecomp.exe
+
   runtime:
     runs-on: windows-latest
     timeout-minutes: 20

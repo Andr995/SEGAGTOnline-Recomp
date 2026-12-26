@@ -123,6 +123,13 @@ D3D_RANGE = (0, 0)    # [lo, hi) of the D3D section (for internal dispatch table
 KNOWN_SYMS = set()    # addresses matched by tools/oovpa_match.py (analysis/libsyms.json)
 
 
+def absolute_career_balance(o):
+    # PAL 53450021 stores money in hundredths. Only instrument direct
+    # operands, never general memory accesses or copies of save data.
+    return (not o.mem.base and not o.mem.index and not o.mem.segment
+            and o.mem.disp == 0x4E4328)
+
+
 def plausible_start(img, base, a):
     """A .text address that begins right after inter-function padding (int3/nop) or a return."""
     o = a - base
@@ -135,6 +142,11 @@ def prologue_at(img, base, a):
     # MSVC exception frame: push -1, push handler, mov eax, fs:[0].
     # Race callbacks can follow another routine's jump table without padding.
     if img[o:o + 3] == b"\x6a\xff\x68" and img[o + 7:o + 13] == b"\x64\xa1\0\0\0\0":
+        return True
+    # The career event callback loads the old SEH head *before* pushing
+    # its handler. It starts immediately after a different switch table.
+    if (img[o:o + 9] == b"\x64\xa1\0\0\0\0\x6a\xff\x68"
+            and img[o + 13:o + 21] == b"\x50\x64\x89\x25\0\0\0\0"):
         return True
     if img[o:o + 3] == b"\x55\x8b\xec":                   # push ebp; mov ebp, esp
         return True
@@ -481,6 +493,8 @@ class Fn:
         if o.type == X.X86_OP_IMM:
             return f"(({UT[size]})0x{o.imm & MASK[size]:x}u)"
         if o.type == X.X86_OP_MEM:
+            if size == 4 and absolute_career_balance(o):
+                return "career_balance_read()"
             return f"LD{size*8}({mem_addr(o)})"
         raise Unsup("operand")
 
@@ -488,6 +502,9 @@ class Fn:
         if o.type == X.X86_OP_REG:
             return wr_reg(md.reg_name(o.reg), expr)
         if o.type == X.X86_OP_MEM:
+            if size == 4 and absolute_career_balance(o):
+                # Always let a new career initialise its own balance.
+                return f"career_balance_write(0x{self.cur:x}u,{expr});"
             return f"ST{size*8}({mem_addr(o)},{expr});"
         raise Unsup("write-operand")
 

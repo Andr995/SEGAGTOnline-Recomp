@@ -73,6 +73,14 @@ static inline void ST64RAW(uint32_t a, uint64_t v) { memcpy(G + a, &v, 8); }
 #define ST8(a, v)  do { uint32_t _a = (uint32_t)(a); if (__builtin_expect(IS_MMIO(_a), 0)) mmio_write(_a, 1, (uint8_t)(v)); else ST8RAW(_a, v); } while (0)
 static inline void ST16(uint32_t a, uint16_t v) { if (__builtin_expect(IS_MMIO(a), 0)) mmio_write(a, 2, v); else ST16RAW(a, v); }
 static inline void ST32(uint32_t a, uint32_t v) { if (__builtin_expect(IS_MMIO(a), 0)) mmio_write(a, 4, v); else ST32RAW(a, v); }
+
+#ifdef _WIN32
+uint32_t career_balance_read(void);
+void career_balance_write(uint32_t pc, uint32_t value);
+#else
+#define career_balance_read() LD32(0x4e4328u)
+#define career_balance_write(pc, value) ST32(0x4e4328u, (value))
+#endif
 static inline void ST64(uint32_t a, uint64_t v) { if (__builtin_expect(IS_MMIO(a), 0)) { mmio_write(a, 4, (uint32_t)v); mmio_write(a + 4, 4, (uint32_t)(v >> 32)); } else ST64RAW(a, v); }
 static inline void STX(uint32_t a, XMM v) { memcpy(G + a, &v, 16); }
 

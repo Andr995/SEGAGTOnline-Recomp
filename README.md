@@ -4,7 +4,7 @@
 
 **Sega GT Online per la prima Xbox, ricompilato per Windows a partire dal tuo disco europeo.** Il progetto traduce in C il codice x86 dell'eseguibile Xbox e lo compila per PC. Un runtime Win32 gestisce grafica, audio, comandi, memoria e salvataggi. Puoi usare la resa originale o attivare 16:9, filtri, illuminazione DXR e ricostruzione NVIDIA.
 
-[Scarica la build Windows](https://github.com/Andr995/SEGAGTOnline-Recomp/actions/workflows/ci.yml?query=branch%3Amain) · [Primo avvio](#primo-avvio) · [Compilazione](#compilazione-da-sorgente) · [Grafica](#grafica-e-prestazioni) · [Salvataggi](#salvataggi-e-aggiornamenti) · [Origini](#da-dove-parte-il-progetto)
+[Scarica lo ZIP Windows x64](https://github.com/Andr995/SEGAGTOnline-Recomp/releases/latest/download/SegaGTOnline-Recomp-Windows-x64.zip) · [Note di rilascio](https://github.com/Andr995/SEGAGTOnline-Recomp/releases/latest) · [Primo avvio](#primo-avvio) · [Trucchi](#trucchi-per-la-carriera) · [Compilazione](#compilazione-da-sorgente) · [Grafica](#grafica-e-prestazioni) · [Salvataggi](#salvataggi-e-aggiornamenti) · [Origini](#da-dove-parte-il-progetto)
 
 > [!IMPORTANT]
 > Progetto amatoriale indipendente. Servono una copia personale di **Sega GT Online (Europe)** e gli strumenti indicati sotto. L'EXE contiene il launcher e il runtime. Il codice del gioco viene generato sul tuo PC. Gioco, salvataggi, traduzione e SDK NVIDIA sono esclusi dalla distribuzione. **Xbox Live non è supportato.**
@@ -42,7 +42,7 @@ Al primo avvio serve accesso a Internet per recuperare Capstone e le firme OOVPA
 
 ### 3. Estrai e avvia
 
-1. Accedi a GitHub e apri [Windows x64 su Actions](https://github.com/Andr995/SEGAGTOnline-Recomp/actions/workflows/ci.yml?query=branch%3Amain). Seleziona l'ultima esecuzione verde su `main` e scarica **SegaGTOnline-Recomp-Windows-x64** dalla sezione **Artifacts**. Se il download è scaduto, [compila dai sorgenti](#compilazione-da-sorgente).
+1. Apri [l'ultima release](https://github.com/Andr995/SEGAGTOnline-Recomp/releases/latest) e scarica **SegaGTOnline-Recomp-Windows-x64.zip** dalla sezione **Assets**. Gli archivi **Source code** servono per [compilare dai sorgenti](#compilazione-da-sorgente).
 2. Estrai **tutto** lo ZIP in una cartella scrivibile, per esempio `C:\Giochi\SGT`. Mantieni insieme `build`, `runtime`, `scripts` e `tools`. Spostando il solo EXE si perdono gli strumenti per la prima traduzione.
 3. Apri **`Play.bat`**. Seleziona la tua ISO Xbox compatibile o la cartella completa che contiene `default.xbe`. Per il rilevamento automatico puoi mettere `Sega GT Online (Europe)` accanto a `Play.bat`. Mantieni l'intera struttura del disco, inclusi `Media`, `adx`, `afs`, `aix` e `movie`.
 4. Attendi la fine dell'analisi e della compilazione. Il primo avvio può richiedere diversi minuti. I successivi riutilizzano `lifted.dll`. Se il launcher è nascosto, tieni premuto **Alt** durante l'avvio.
@@ -86,6 +86,18 @@ La **ricompilazione statica** avviene prima dell'esecuzione delle funzioni di gi
 | Audio | Mixer stereo WinMM a 48 kHz, gestione di volume, pitch e loop DirectSound, interpolazione cubica, ricampionamento della musica e limitatore per ridurre distorsione e crepitii. |
 | Fluidità | Sincronizzazione a 60 Hz e contatore dei fotogrammi prodotti dal gioco. Le ripresentazioni dello stesso fotogramma non aumentano la lettura di F3. |
 | Profilo | Identità della console associata all'utente Windows e salvataggi persistenti. La compilazione si ferma se l'EXE di destinazione è aperto, così puoi salvare prima di chiuderlo. |
+
+## Trucchi per la carriera
+
+Tieni premuto **Alt** all'avvio se il launcher è nascosto. Apri **Trucchi**, scegli le opzioni e premi **Play**. Le opzioni si azzerano alla chiusura del gioco.
+
+| Opzione | Effetto |
+| --- | --- |
+| Saldo minimo | La carriera dispone di almeno 100.000, 1.000.000 o 9.999.999 crediti. Un saldo superiore resta disponibile. La schermata di caricamento può ancora mostrare il valore registrato nel salvataggio. |
+| Acquisti gratuiti | Impedisce gli addebiti sul saldo della carriera e mantiene gli accrediti. Il negozio verifica il prezzo prima di confermare. Per acquistare un'auto costosa puoi attivare anche il saldo minimo. |
+| Disattiva tutti i trucchi | Azzera entrambe le selezioni prima di avviare il gioco. |
+
+Al primo avvio con almeno un trucco, il launcher copia **tutto** il profilo di salvataggio in `save-cheats` accanto a `save`. In seguito le due carriere avanzano separatamente. Per riprendere la copia scegli almeno un trucco a ogni avvio. Per tornare ai progressi originali avvia con entrambe le opzioni disattivate. Il launcher interrompe l'avvio se non riesce a preparare la copia.
 
 ## Grafica e prestazioni
 
@@ -179,7 +191,7 @@ Lo script verifica le firme NVIDIA e affianca `stw_ngx.dll`, `nvngx_dlss.dll`, `
 
 ### Sviluppo e test
 
-La CI verifica la sintassi Python, i comandi Windows e la compilazione del pacchetto senza disco. Per ripetere il test della tastiera dopo la build usa i comandi seguenti.
+La CI verifica la sintassi Python, i comandi Windows, il saldo, la separazione dei salvataggi e la compilazione del pacchetto senza disco. Per ripetere il test della tastiera dopo la build usa i comandi seguenti.
 
 ```powershell
 gcc -O2 -Iruntime tools/test_input_win32.c runtime/input_win32.c -o build/test_input.exe
@@ -193,9 +205,20 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\prepare.ps1 "D:\Gi
 .\.venv\Scripts\python.exe tools\test_switches.py
 ```
 
+Il test Windows della carriera crea un profilo temporaneo. Con la DLL locale indicata sotto esegue anche la chiamata indiretta `0x99744 → 0xC0FC0` con un evento di prova e controlla accrediti e addebiti attraverso il codice tradotto. Senza `STW_LIFTED` esegue solo i test del runtime.
+
+```powershell
+.\build.bat -TestCareer
+$env:STW_LIFTED = "$env:APPDATA\Sega GT Online Recomp\lifted\3a08fb1d-career-v4\lifted.dll"
+.\build\career-test\SegaGTOnlineRecomp.exe
+Remove-Item Env:STW_LIFTED
+```
+
 Dopo la preparazione, `.\build.bat -Static` collega il codice tradotto direttamente nell'EXE. **Questa variante è esclusivamente locale.** Per tornare alla build distribuibile esegui `.\build.bat` senza opzioni. Consulta anche [widescreen e HUD](docs/WIDESCREEN.md) e [diagnostica](docs/DEBUGGING.md).
 
 ## Stato delle prove e problemi comuni
+
+La cache `career-v4` include la funzione di carriera che mancava dopo una tabella di salto. Il runtime ora campiona tutte le sei facce delle mappe di riflessione RGB565 da 64 e 128 pixel. Il primo avvio dopo l'aggiornamento rigenera la traduzione se manca la nuova DLL.
 
 Sono stati provati l'ingresso in Quick Battle, frenata, pausa e riavvio a Iron City Circuit. In carriera sono stati verificati acquisto di una Celica 1600 GT, salvataggio, caricamento dopo il riavvio, montaggio di un componente e ingresso a Speed Ring 2002. È stato osservato anche il replay. Rimangono da verificare completamento della gara, risultati, carriera completa e tutte le piste.
 

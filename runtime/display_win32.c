@@ -1,4 +1,4 @@
-/* Windows host display, post-processing presenter (Direct3D 11 + DXGI) and 4-tab startup Launcher
+/* Windows host display, post-processing presenter (Direct3D 11 + DXGI) and startup Launcher
  * (port of runtime/display_metal.m and runtime/launcher_pad.m).
  */
 #define COBJMACROS
@@ -89,7 +89,7 @@ static void rmdirs_local(const char *dir) {
 }
 
 /* ============================================================================================
- * Startup 4-Tab Win32 Launcher
+ * Startup Win32 Launcher
  * ============================================================================================ */
 enum {
     IDC_TABS = 100,
@@ -149,8 +149,12 @@ enum {
     IDC_QUAL_VSYNC       = 511,
     IDC_QUAL_PRESET_ENH  = 512,
     IDC_QUAL_PRESET_ORIG = 513,
-    IDC_QUAL_FAST = 514, IDC_QUAL_ULTRA, IDC_RACE_BUDGET, IDC_RACE_FX
+    IDC_QUAL_FAST = 514, IDC_QUAL_ULTRA, IDC_RACE_BUDGET, IDC_RACE_FX,
+    IDC_CREDITS = 601, IDC_FREE_PURCHASES, IDC_CHEATS_RESET
 };
+
+enum { LAUNCHER_TABS = 5 };
+static const unsigned credit_options[] = {0, 100000, 1000000, 9999999};
 
 #define WM_LAUNCH_EXT_PROG  (WM_APP + 1)
 #define WM_LAUNCH_EXT_DONE  (WM_APP + 2)
@@ -164,8 +168,9 @@ typedef struct {
     int cur_tab, done_modal, play_clicked;
 
     /* Tab containers (arrays of child HWNDs per tab) */
-    HWND tab_views[4][64];
-    int  ntab_views[4];
+    HWND tab_views[LAUNCHER_TABS][64];
+    int  ntab_views[LAUNCHER_TABS];
+    HWND credits, free_purchases;
 
     /* Display & mouse controls */
     HWND game_status, choose_iso_btn, choose_dir_btn, ext_bar, ext_cancel_btn;
@@ -212,7 +217,7 @@ static HWND lu_add(int tab, const char *cls, const char *txt, DWORD style, int x
                              cls, txt, WS_CHILD | (tab == 0 ? WS_VISIBLE : 0) | style,
                              x, y, w, h, g_lu.hwnd, (HMENU)(uintptr_t)id, GetModuleHandleA(NULL), NULL);
     SendMessageA(c, WM_SETFONT, (WPARAM)(f ? f : g_lu.font), TRUE);
-    if (tab >= 0 && tab < 4 && g_lu.ntab_views[tab] < 64)
+    if (tab >= 0 && tab < LAUNCHER_TABS && g_lu.ntab_views[tab] < 64)
         g_lu.tab_views[tab][g_lu.ntab_views[tab]++] = c;
     return c;
 }
@@ -236,7 +241,7 @@ static void lu_switch_tab(int tab) {
     g_lu.cur_tab = tab;
     g_lu.rec_action = -1;
     g_lu.rec_pad_out = -1;
-    for (int t = 0; t < 4; t++) {
+    for (int t = 0; t < LAUNCHER_TABS; t++) {
         for (int i = 0; i < g_lu.ntab_views[t]; i++)
             ShowWindow(g_lu.tab_views[t][i], t == tab ? SW_SHOW : SW_HIDE);
     }
@@ -616,7 +621,7 @@ static LRESULT CALLBACK launcher_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         NMHDR *nm = (NMHDR *)lp;
         if (nm && nm->idFrom == IDC_TABS && nm->code == TCN_SELCHANGE) {
             int t = (int)SendMessageA(g_lu.tabs, TCM_GETCURSEL, 0, 0);
-            if (t >= 0 && t < 4) lu_switch_tab(t);
+            if (t >= 0 && t < LAUNCHER_TABS) lu_switch_tab(t);
         }
         break;
     }
@@ -670,8 +675,20 @@ static LRESULT CALLBACK launcher_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_COMMAND: {
         int id = LOWORD(wp), code = HIWORD(wp);
+        if (id == IDC_CHEATS_RESET) {
+            SendMessageA(g_lu.credits,CB_SETCURSEL,0,0);
+            SendMessageA(g_lu.free_purchases,BM_SETCHECK,BST_UNCHECKED,0);
+            return 0;
+        }
         if (id == IDC_PLAY) {
             if (!g_lu.extracting && !g_lu.prep_busy && lu_game_ready()) {
+                unsigned index = (unsigned)SendMessageA(g_lu.credits,CB_GETCURSEL,0,0);
+                int protect = SendMessageA(g_lu.free_purchases,BM_GETCHECK,0,0) == BST_CHECKED;
+                if (index >= ARRAYSIZE(credit_options) || !career_begin(credit_options[index],protect)) {
+                    MessageBoxA(hwnd,"Impossibile preparare la copia dei salvataggi. Controlla spazio e permessi oppure disattiva i trucchi.",
+                                "Trucchi - Avvio annullato",MB_OK | MB_ICONERROR);
+                    return 0;
+                }
                 g_lu.play_clicked = 1;
                 g_lu.done_modal = 1;
             }
@@ -1010,8 +1027,8 @@ static void run_launcher_win32(void) {
     g_lu.tabs = CreateWindowExA(0, WC_TABCONTROLA, "", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
                                 12, 12, ww - 24, wh - 68, g_lu.hwnd, (HMENU)(uintptr_t)IDC_TABS, wc.hInstance, NULL);
     SendMessageA(g_lu.tabs, WM_SETFONT, (WPARAM)g_lu.font, TRUE);
-    const char *tnames[4] = { "Display and mouse", "Controls", "Controller", "Graphics filters" };
-    for (int i = 0; i < 4; i++) {
+    const char *tnames[LAUNCHER_TABS] = { "Display and mouse", "Controls", "Controller", "Graphics filters", "Trucchi" };
+    for (int i = 0; i < LAUNCHER_TABS; i++) {
         TCITEMA ti; memset(&ti, 0, sizeof ti);
         ti.mask = TCIF_TEXT; ti.pszText = (char *)tnames[i];
         SendMessageA(g_lu.tabs, TCM_INSERTITEMA, i, (LPARAM)&ti);
@@ -1215,6 +1232,24 @@ static void run_launcher_win32(void) {
     const char *modes[]={"NVIDIA DLSS off","DLSS Quality","DLSS + Ray Reconstruction","DLSS Performance + RR"};
     for(int i=0;i<4;i++) SendMessageA(g_lu.dlss,CB_ADDSTRING,0,(LPARAM)modes[i]);
     lu_apply_quality_to_ui(&c);
+
+    /* Cheats are deliberately session-only, including on hidden launcher starts. */
+    lu_add(4,"STATIC","Carriera   /   Sega GT 2002",0,ox,oy+8,508,24,0,g_lu.font_bold);
+    lu_add(4,"STATIC","Saldo minimo",0,ox,oy+58,170,22,0,g_lu.font);
+    g_lu.credits = lu_add(4,"COMBOBOX","",CBS_DROPDOWNLIST | WS_TABSTOP,
+                         ox+174,oy+53,328,160,IDC_CREDITS,g_lu.font);
+    const char *amounts[] = {"Disattivato","100.000 crediti","1.000.000 crediti","9.999.999 crediti"};
+    for (int i=0;i<ARRAYSIZE(amounts);i++) SendMessageA(g_lu.credits,CB_ADDSTRING,0,(LPARAM)amounts[i]);
+    SendMessageA(g_lu.credits,CB_SETCURSEL,0,0);
+    g_lu.free_purchases = lu_add(4,"BUTTON","Acquisti gratuiti (blocca le spese)",BS_AUTOCHECKBOX | WS_TABSTOP,
+                                ox,oy+109,510,25,IDC_FREE_PURCHASES,g_lu.font);
+    lu_add(4,"STATIC","Il gioco controlla comunque il prezzo. Per acquistare auto costose, scegli anche un saldo minimo sufficiente.",
+           0,ox+21,oy+143,470,55,0,g_lu.font);
+    lu_add(4,"STATIC","Salvataggi separati",0,ox,oy+221,510,24,0,g_lu.font_bold);
+    lu_add(4,"STATIC","Al primo avvio con i trucchi, il gioco copia la carriera in save-cheats. Gli avvii successivi con i trucchi usano quella copia.\r\n\r\nLe opzioni valgono per una sessione. Avvia senza trucchi per tornare alla carriera originale.",
+           0,ox,oy+254,502,134,0,g_lu.font);
+    lu_add(4,"BUTTON","Disattiva tutti i trucchi",BS_PUSHBUTTON | WS_TABSTOP,
+           ox,oy+410,216,32,IDC_CHEATS_RESET,g_lu.font);
 
     /* Bottom buttons */
     g_lu.quit_btn = CreateWindowExA(0, "BUTTON", "Quit", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,

@@ -2,6 +2,12 @@
 #ifndef STW_PATHS_H
 #define STW_PATHS_H
 #include <stddef.h>
+#ifdef _WIN32
+int career_begin(unsigned credits, int free_purchases);
+const char *career_save_dir(void);
+#else
+#define career_save_dir() "save"
+#endif
 const char *stw_data_dir(void);                       /* STW_HOME, else "." when run from a project folder that already has game/, save/ or settings,
                                                          else ~/Library/Application Support/Sega GT Online Recomp */
 void stw_path(char *out, size_t n, const char *rel);  /* <data dir>/<rel> */

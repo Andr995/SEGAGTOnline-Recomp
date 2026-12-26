@@ -6,12 +6,17 @@
 param(
     [switch]$Static,
     [switch]$ProfileDraws,
+    [switch]$TestCareer,
     [string]$CC = "",
     [string]$Build = "build"
 )
 
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
+if ($TestCareer) {
+    if ($Static) { throw "Use the dynamic runtime for career tests." }
+    $Build = "build/career-test"
+}
 
 if (-not $CC) {
     $cmd = Get-Command gcc -ErrorAction SilentlyContinue
@@ -34,6 +39,7 @@ Set-Content -Path "$Build\xbe_id.h" -Value "#define STW_XBE_SHA256 `"$Sha`"" -En
 
 $RtSrcs = @(
     "runtime/main.c",
+    "runtime/career.c",
     "runtime/kernel.c",
     "runtime/kobj.c",
     "runtime/kfile.c",
@@ -60,6 +66,11 @@ $CFlags = @("-w", "-ffp-contract=off", "-D_FILE_OFFSET_BITS=64", "-I", "runtime"
 $Libs = @("-mwindows", "-Wl,--stack,16777216", "-ld3d11", "-ldxgi", "-ld3dcompiler_47", "-lwinmm", "-lgdi32", "-lcomctl32", "-lcomdlg32", "-lshell32", "-lole32", "-luuid", "-lbcrypt", "-lcrypt32")
 
 if ($ProfileDraws) { $CFlags += "-DSTW_PROFILE" }
+if ($TestCareer) {
+    $CFlags += "-DSTW_CAREER_TEST"
+    $RtSrcs += "tools/test_career_win32.c"
+    $Libs = @($Libs | Where-Object { $_ -ne "-mwindows" })
+}
 $ResObjs = @()
 if ((Test-Path "runtime\stw.rc") -and (Test-Path "assets\stw.ico")) {
     $wr = Get-Command windres -ErrorAction SilentlyContinue

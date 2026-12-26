@@ -159,7 +159,7 @@ static int to_host(const char *nt, char *host, size_t n, int *exists) {
     else if (!strncasecmp(p, HDD_PREFIX, strlen(HDD_PREFIX))) {
         int part = atoi(p + strlen(HDD_PREFIX));
         char sdir[1100];
-        stw_path(sdir, sizeof sdir, "save");
+        stw_path(sdir, sizeof sdir, career_save_dir());
         snprintf(host, n, "%s/P%d", sdir, part);
         stw_mkdir(sdir); stw_mkdir(host);
         rest = p + strlen(HDD_PREFIX);
