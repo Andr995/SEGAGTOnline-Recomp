@@ -44,6 +44,17 @@ jobs:
         id: package
         shell: pwsh
         run: .\scripts\package-windows.ps1
+      - name: Check RecompLauncher setup rejects a folder without a game
+        shell: pwsh
+        working-directory: ${{ steps.package.outputs.path }}
+        run: |
+          $manifest = Get-Content recomplauncher.json -Raw | ConvertFrom-Json
+          $env:RECOMPLAUNCHER_DATA = Join-Path $env:RUNNER_TEMP 'test profile'
+          New-Item -ItemType Directory -Force $env:RECOMPLAUNCHER_DATA | Out-Null
+          $arguments = $manifest.prepare.args | ForEach-Object { $_.Replace('{input:game}', $env:RECOMPLAUNCHER_DATA) }
+          $exe = Join-Path $PWD $manifest.prepare.program[0]
+          $p = Start-Process $exe -ArgumentList ('"' + ($arguments -join '" "') + '"') -PassThru -WindowStyle Hidden
+          if (!$p.WaitForExit(15000) -or $p.ExitCode -ne 2) { throw 'Unexpected setup result' }
       - uses: actions/upload-artifact@v7
         with:
           name: SegaGTOnline-Recomp-Windows-x64

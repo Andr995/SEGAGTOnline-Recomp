@@ -56,6 +56,7 @@ libstubs.c
 # Machine-local runtime state & external overlays (ReShade / DLSS Swapper)
 save/
 save-cheats*/
+recompdata/
 saves/
 SaveData/
 UDATA/

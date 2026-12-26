@@ -7,7 +7,7 @@ try {
     if ($LASTEXITCODE -or $machine -ne 'x86_64-w64-mingw32') { throw 'Use an x64 MinGW-w64 GCC toolchain.' }
     $base = 'build/package-' + [guid]::NewGuid().ToString('N')
     $stage = "$base/SegaGTOnline-Recomp-Windows-x64"
-    $files = @(git ls-files -- README.md LICENSE THIRD_PARTY.md VERSION build_id.txt build.ps1 build.bat 'Play.bat' 'Play DX12.bat' requirements.txt scripts runtime tools docs)
+    $files = @(git ls-files -- README.md LICENSE THIRD_PARTY.md VERSION build_id.txt recomplauncher.json build.ps1 build.bat 'Play.bat' 'Play DX12.bat' requirements.txt scripts runtime tools docs)
     if ($LASTEXITCODE) { throw 'Run this script from a Git checkout.' }
     $files = @($files | Where-Object {
         $_ -notmatch '/' -or
@@ -24,6 +24,15 @@ try {
     Push-Location $stage
     try {
         & .\build.ps1 -CC gcc
+        $manifest = Get-Content -LiteralPath recomplauncher.json -Raw -Encoding UTF8 | ConvertFrom-Json
+        $hash = (Get-Content runtime/data/supported_xbe.sha256 -Raw).Trim().Substring(0,8)
+        $key = (Get-Content build_id.txt -Raw).Trim()
+        if ($manifest.repo -ne 'Andr995/SEGAGTOnline-Recomp' -or
+            $manifest.start.program[0] -ne 'build/SegaGTOnlineRecomp.exe' -or
+            $manifest.prepare.program[0] -ne $manifest.start.program[0] -or
+            $manifest.prepare.done[0] -ne "{data}/lifted/$hash-$key/lifted.dll") {
+            throw 'RecompLauncher manifest does not match this build.'
+        }
         $imports = & objdump -p build/SegaGTOnlineRecomp.exe
         if ($LASTEXITCODE) { throw 'Cannot inspect runtime imports.' }
         $external = $imports | Select-String 'DLL Name:\s+(lib(winpthread|gcc|stdc\+\+|ssp|atomic)|msys-|cygwin)'

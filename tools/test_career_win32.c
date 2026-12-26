@@ -43,6 +43,7 @@ int test_career(void) {
     CHECK(GetTempPathA(MAX_PATH,home));
     CHECK(snprintf(test,sizeof test,"%sSGT-test-%lu-%lu",home,GetCurrentProcessId(),GetTickCount())<MAX_PATH);
     CHECK(CreateDirectoryA(test,NULL));
+    CHECK(_putenv_s("RECOMPLAUNCHER_DATA","")==0);
     CHECK(_putenv_s("STW_HOME",test)==0);
     CHECK(SetCurrentDirectoryA(test));
     CHECK(CreateDirectoryA("save",NULL));

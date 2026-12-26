@@ -1,0 +1,39 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Sega GT Online Recomp",
+  "repo": "Andr995/SEGAGTOnline-Recomp",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Sega GT Online (Europe, original Xbox) — disc image or extracted game folder",
+      "help": "Choose your PAL Xbox ISO or the complete folder containing default.xbe. First setup needs Git, Python 3 and MinGW-w64 GCC x64 on PATH.",
+      "formats": [
+        { "type": "folder" },
+        { "type": "file", "extensions": ["iso", "xiso"] }
+      ],
+      "check": { "file": "default.xbe", "xdvdfs": "default.xbe" }
+    }
+  ],
+  "prepare": {
+    "program": ["build/SegaGTOnlineRecomp.exe"],
+    "args": ["--rl-prepare", "--game={input:game}"],
+    "label": "Verify the PAL edition and compile the game locally",
+    "done": ["{data}/lifted/3a08fb1d-career-v4/lifted.dll"],
+    "options": [
+      {
+        "id": "tools",
+        "label": "Allow setup to download translation dependencies",
+        "note": "Fetches Capstone from PyPI and XbSymbolDatabase from GitHub if missing. Game files stay on this PC.",
+        "required": true,
+        "args": ["--allow-downloads"]
+      }
+    ]
+  },
+  "start": {
+    "program": ["build/SegaGTOnlineRecomp.exe"],
+    "args": ["--rl-play", "--game={input:game}"]
+  },
+  "saves": ["{data}/save", "{data}/save-cheats"],
+  "system": { "windows": { "version": "10", "graphics": { "d3d11": "11_0" } } }
+}

@@ -48,6 +48,12 @@ Al primo avvio serve accesso a Internet per recuperare Capstone e le firme OOVPA
 4. Attendi la fine dell'analisi e della compilazione. Il primo avvio può richiedere diversi minuti. I successivi riutilizzano `lifted.dll`. Se il launcher è nascosto, tieni premuto **Alt** durante l'avvio.
 5. Seleziona **1080p** e **16:9**. Per iniziare prova Direct3D 11 e FXAA. Alla schermata iniziale usa **Start** sul controller o **Maiusc + Invio**.
 
+### Avvio da RecompLauncher
+
+Dalla versione **1.1.1** lo ZIP Windows contiene `recomplauncher.json` nella cartella principale. Installa gli [strumenti per Windows](#2-prepara-windows) e riavvia RecompLauncher se hai modificato il PATH. In **Setup** scegli la cartella completa del disco PAL oppure la tua immagine Xbox ISO/XISO. Autorizza il recupero delle dipendenze mancanti e attendi la compilazione. In caso di problemi con il riconoscimento dell'immagine, scegli la cartella estratta che contiene `default.xbe`.
+
+**Play** avvia direttamente il gioco. Tieni premuto **Alt** all'avvio per aprire il launcher interno e configurare grafica, comandi e trucchi. RecompLauncher usa un profilo separato in `RECOMPLAUNCHER_DATA`, con le cartelle `save` e `save-cheats`. I salvataggi della versione autonoma restano al loro posto e non vengono importati automaticamente.
+
 ## Da dove parte il progetto
 
 Il punto di partenza è [**SpartanRecomp-Win- di Andr995**](https://github.com/Andr995/SpartanRecomp-Win-), port Windows di [**spartan-total-warrior-recomp di ze-castro**](https://github.com/ze-castro/spartan-total-warrior-recomp). Il progetto originale per macOS ha fornito il sistema di analisi dell'eseguibile Xbox, il traduttore x86 → C e le implementazioni dei servizi Xbox. Il port Windows ha portato questa base su Win32, Direct3D 11 e XInput.

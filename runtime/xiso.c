@@ -17,7 +17,7 @@ static const uint64_t PARTITIONS[] = { 0x18300000ull, 0x0ull, 0xFD90000ull, 0x20
 struct XIso { FILE *f; uint64_t base; uint32_t root_sector, root_size; };
 
 typedef struct { char name[256]; uint32_t sector, size; int dir; } Entry;
-typedef struct { Entry *v; int n, cap; } List;
+typedef struct { Entry *v; int n, cap, invalid; } List;
 
 XIso *xiso_open(const char *path) {
     FILE *f = fopen(path, "rb");
@@ -49,18 +49,27 @@ static void list_add(List *l, const Entry *e) {
 }
 /* The directory is a binary tree stored in 4-byte units: left, right, sector, size, attributes, name length, name. */
 static void visit(XIso *x, const uint8_t *data, uint32_t len, uint32_t off, const char *rel, List *out, int depth) {
-    if (depth > 64 || (uint64_t)off * 4 + 14 > len) return;
+    if (out->invalid) return;
+    if (depth > 64 || (uint64_t)off * 4 + 14 > len) { out->invalid = 1; return; }
     const uint8_t *p = data + (size_t)off * 4;
     uint16_t left, right; uint32_t sector, size; uint8_t attr, nlen;
     memcpy(&left, p, 2); memcpy(&right, p + 2, 2); memcpy(&sector, p + 4, 4); memcpy(&size, p + 8, 4); attr = p[12]; nlen = p[13];
     if (left == 0xFFFF && right == 0xFFFF && sector == 0xFFFFFFFFu) return;
-    if ((uint64_t)off * 4 + 14 + nlen > len) return;
+    const uint8_t *name = p + 14;
+    if (!nlen || (uint64_t)off * 4 + 14 + nlen > len ||
+        strlen(rel) + nlen + 1 >= sizeof(((Entry *)0)->name) ||
+        name[nlen-1] == '.' || name[nlen-1] == ' ' || memchr(name, 0, nlen) ||
+        memchr(name, '/', nlen) || memchr(name, '\\', nlen) || memchr(name, ':', nlen)) {
+        out->invalid = 1;
+        return;
+    }
     if (left) visit(x, data, len, left, rel, out, depth + 1);
     Entry e = { {0}, sector, size, (attr & 0x10) != 0 };
     snprintf(e.name, sizeof e.name, "%s%.*s", rel, nlen, (const char *)p + 14);
     list_add(out, &e);
     if (e.dir && size) {
         uint8_t *sub = read_at(x, sector, size);
+        if (!sub) out->invalid = 1;
         if (sub && !(size >= 2 && sub[0] == 0xFF && sub[1] == 0xFF)) {
             char r[260]; snprintf(r, sizeof r, "%s/", e.name);
             visit(x, sub, size, 0, r, out, depth + 1);
@@ -74,6 +83,7 @@ static int list_all(XIso *x, List *out) {
     if (!root) return -1;
     if (!(x->root_size >= 2 && root[0] == 0xFF && root[1] == 0xFF)) visit(x, root, x->root_size, 0, "", out, 0);
     free(root);
+    if (out->invalid) { free(out->v); out->v = NULL; return -1; }
     return 0;
 }
 

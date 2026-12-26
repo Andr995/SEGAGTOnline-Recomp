@@ -3,6 +3,9 @@
 #ifndef STW_PREPARE_H
 #define STW_PREPARE_H
 #include <stddef.h>
+#ifdef _WIN32
+int stw_launcher_setup(const char *game, int prepare, int downloads);
+#endif
 int stw_lifted_ready(void);       /* 1 when the translated code for this game and runtime build exists (always 1 in a developer build that links it in) */
 typedef void (*StwPrepLog)(const char *line, void *ctx);
 typedef void (*StwPrepStep)(int index, int total, const char *title, void *ctx);

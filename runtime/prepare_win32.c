@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include "prepare.h"
 #include "paths.h"
+#include "xiso.h"
 
 int stw_lifted_ready(void) {
 #ifdef STW_STATIC
@@ -75,7 +76,7 @@ static int copy_tree_win(const char *src, const char *dst) {
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
             if (copy_tree_win(sp, dp)) { FindClose(h); return -1; }
         } else {
-            CopyFileA(sp, dp, FALSE);
+            if (!CopyFileA(sp, dp, FALSE)) { FindClose(h); return -1; }
         }
     } while (FindNextFileA(h, &fd));
     FindClose(h);
@@ -294,13 +295,18 @@ int stw_prepare_game(const char *game_root, StwPrepLog log, StwPrepStep step, vo
         FAIL("Translator scripts missing (%s/tools/lift.py).", res_abs);
 
     /* Ensure OOVPA database is present */
-    char oovpa_probe[1300];
-    snprintf(oovpa_probe, sizeof oovpa_probe, "%s/tools/oovpa/OOVPA.h", res_abs);
+    char oovpa_probe[1400], cache[1200];
+    int portable = getenv("RECOMPLAUNCHER_DATA") && *getenv("RECOMPLAUNCHER_DATA");
+    if (portable) {
+        stw_path(cache, sizeof cache, "cache");
+        mkdirs(cache);
+    } else snprintf(cache,sizeof cache,"%s",res_abs);
+    snprintf(oovpa_probe, sizeof oovpa_probe, "%s/tools/oovpa/OOVPA.h", cache);
     if (access(oovpa_probe, R_OK) != 0) {
         char fetch_ps1[1300];
         snprintf(fetch_ps1, sizeof fetch_ps1, "%s/scripts/fetch_oovpa.ps1", res_abs);
         if (access(fetch_ps1, R_OK) == 0) {
-            const char *fav[] = { "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", fetch_ps1, NULL };
+            const char *fav[] = { "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", fetch_ps1, "-Root", cache, NULL };
             if (run_cmd_win(res_abs, fav, log, cancel, ctx) != 0 || access(oovpa_probe, R_OK) != 0)
                 FAIL("Could not download OOVPA symbol database (scripts/fetch_oovpa.ps1 failed).");
         } else {
@@ -317,8 +323,12 @@ int stw_prepare_game(const char *game_root, StwPrepLog log, StwPrepStep step, vo
     snprintf(res_rt, sizeof res_rt, "%s/runtime", res_abs);
     snprintf(ws_analysis, sizeof ws_analysis, "%s/analysis", wsp);
     snprintf(ws_build, sizeof ws_build, "%s/build", wsp);
-    copy_tree_win(res_tools, ws_tools);
-    copy_tree_win(res_rt, ws_rt);
+    if (copy_tree_win(res_tools, ws_tools) || copy_tree_win(res_rt, ws_rt))
+        FAIL("Cannot copy translation tools into the build directory.");
+    if (portable) {
+        snprintf(res_tools,sizeof res_tools,"%s/tools",cache);
+        if (copy_tree_win(res_tools,ws_tools)) FAIL("Cannot copy the OOVPA database.");
+    }
     mkdirs(ws_analysis);
     mkdirs(ws_build);
 
@@ -424,4 +434,93 @@ int stw_prepare_game(const char *game_root, StwPrepLog log, StwPrepStep step, vo
     return 0;
 #undef FAIL
 #undef STEP
+}
+
+/* RecompLauncher runs prepare without a window and reads progress on stdout. */
+static void rl_log(const char *line, void *ctx) {
+    (void)ctx;
+    fprintf(stderr, "%s\n", line);
+}
+static void rl_step(int index, int total, const char *title, void *ctx) {
+    (void)ctx;
+    printf("progress %.3f %s\n", 0.2 + 0.8 * index / total, title);
+    fflush(stdout);
+}
+static int rl_extract_progress(uint64_t done, uint64_t total, const char *name, void *ctx) {
+    (void)name;
+    int pct = total ? (int)(100 * done / total) : 0;
+    int *last = ctx;
+    if (*last != pct) {
+        *last = pct;
+        printf("progress %.3f Extracting disc (%d%%)\n", pct * 0.002, pct);
+        fflush(stdout);
+    }
+    return 0;
+}
+
+static int rl_valid(const char *root, char *err, size_t n) {
+    if (!stw_game_valid(root, err, n)) return 0;
+    char media[1200];
+    snprintf(media, sizeof media, "%s/Media", root);
+    DWORD attr = GetFileAttributesA(media);
+    if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) return 1;
+    snprintf(err, n, "Missing Media directory. Select the complete PAL game folder.");
+    return 0;
+}
+
+static int rl_extract(const char *game, const char *root, char *err, size_t len) {
+    XIso *iso = xiso_open(game);
+    uint32_t size = 0;
+    uint8_t *xbe = iso ? xiso_read_file(iso, "default.xbe", &size) : NULL;
+    int valid = xbe && stw_bytes_match_build(xbe, size);
+    free(xbe);
+    int ok = 0;
+    if (!valid) {
+        snprintf(err, len, "Select a valid Sega GT Online (Europe) Xbox disc image.");
+    } else if (GetFileAttributesA(root) != INVALID_FILE_ATTRIBUTES) {
+        ok = rl_valid(root, err, len);
+    } else {
+        char tmp[1100];
+        snprintf(tmp, sizeof tmp, "%s.partial-%lu-%lu", root, GetCurrentProcessId(), GetTickCount());
+        int last = -1;
+        if (!CreateDirectoryA(tmp, NULL)) {
+            snprintf(err, len, "Cannot create a temporary disc folder.");
+        } else {
+            if (!xiso_extract(iso, tmp, rl_extract_progress, &last, err, (int)len)
+                && rl_valid(tmp, err, len)) {
+                ok = MoveFileA(tmp, root);
+                if (!ok) snprintf(err, len, "Cannot move the extracted disc into place.");
+            }
+            if (!ok) rmdirs_win(tmp);
+        }
+    }
+    if (iso) xiso_close(iso);
+    return ok;
+}
+
+int stw_launcher_setup(const char *game, int prepare, int downloads) {
+    char root[1024], err[1024] = "Cannot find the selected game.";
+    DWORD attr = GetFileAttributesA(game);
+    if (attr == INVALID_FILE_ATTRIBUTES || !_fullpath(root, game, sizeof root)) goto failed;
+    if (!(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+        if (strlen(stw_data_dir()) + sizeof "/game_disc" > sizeof root) goto failed;
+        stw_path(root, sizeof root, "game_disc");
+        if (prepare && !rl_extract(game, root, err, sizeof err)) goto failed;
+    }
+    if (!rl_valid(root, err, sizeof err)) goto failed;
+    stw_set_game_root(root);
+    if (stw_lifted_ready()) {
+        if (prepare) rl_step(1, 1, "Already prepared", NULL);
+        return 0;
+    }
+    if (!prepare || !downloads) {
+        fprintf(stderr, "Run setup with permission to download translation dependencies.\n");
+        return 2;
+    }
+    SetEnvironmentVariableA("GIT_TERMINAL_PROMPT", "0");
+    volatile int cancel = 0;
+    if (!stw_prepare_game(stw_game_root(), rl_log, rl_step, &cancel, NULL, err, sizeof err)) return 0;
+failed:
+    fprintf(stderr, "%s\n", err);
+    return 2;
 }

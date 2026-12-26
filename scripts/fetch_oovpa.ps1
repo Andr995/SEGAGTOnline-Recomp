@@ -1,7 +1,7 @@
 # Downloads the Xbox library signature database (OOVPA) from Cxbx-Reloaded's XbSymbolDatabase into tools/oovpa/.
+param([string]$Root = (Split-Path -Parent $PSScriptRoot))
 $ErrorActionPreference = "Stop"
-$Root = Split-Path -Parent $PSScriptRoot
-Set-Location $Root
+Set-Location -LiteralPath $Root
 
 $Commit = "e0034721ef1bcb683917f70ccbce9d2a80ccc9ae"
 if ((Test-Path "tools\oovpa\OOVPA.h") -and (Test-Path "tools\oovpa\D3D8")) {

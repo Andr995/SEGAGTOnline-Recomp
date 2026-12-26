@@ -24,6 +24,9 @@
 #include "nv2a.h"
 #include "gametables.h"
 #include "display.h"
+#ifdef _WIN32
+#include "prepare.h"
+#endif
 
 uint8_t *G;
 
@@ -308,6 +311,25 @@ int main(int argc, char **argv) {
     return test_career();
 #endif
 #ifdef _WIN32
+    const char *data = getenv("RECOMPLAUNCHER_DATA");
+    if (data && strlen(data) >= 1024) return 2;
+    if (argc > 1 && (!strcmp(argv[1],"--rl-prepare") || !strcmp(argv[1],"--rl-play"))) {
+        int prepare = !strcmp(argv[1],"--rl-prepare");
+        const char *game = NULL;
+        int downloads = 0;
+        for (int i=2; i<argc; ++i) {
+            if (!strncmp(argv[i],"--game=",7)) game=argv[i]+7;
+            if (!strcmp(argv[i],"--allow-downloads")) downloads=1;
+        }
+        if (!game || !*game || !data || !*data) {
+            fprintf(stderr,"Missing --game or RECOMPLAUNCHER_DATA\n");
+            return 2;
+        }
+        int rc = stw_launcher_setup(game,prepare,downloads);
+        if (prepare || rc) return rc;
+        if (!(GetAsyncKeyState(VK_MENU) & 0x8000)) stw_setenv("STW_NOLAUNCHER","1",1);
+        argc=1; /* launcher switches must never be treated as a raw XBE path */
+    }
     timeBeginPeriod(1);
     AddVectoredExceptionHandler(1, win_veh_handler);
 #else
