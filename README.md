@@ -11,6 +11,8 @@
 
 ## Primo avvio
 
+**RecompLauncher su Windows x64** · Dalla **v1.1.2** puoi usare [Configurazione facile](#avvio-da-recomplauncher) senza installare Git, Python o un compilatore. Se la v1.1.1 si bloccava dopo l'estrazione della ISO, aggiorna e ripeti la preparazione.
+
 ### 1. Verifica la tua edizione
 
 | Dato | Edizione supportata |
@@ -28,7 +30,7 @@ Get-FileHash "D:\Giochi\Sega GT Online (Europe)\default.xbe" -Algorithm SHA256
 
 ### 2. Prepara Windows
 
-Usa Windows 10 o 11 a 64 bit con una GPU Direct3D 11. Per la **prima traduzione**, anche con l'EXE precompilato, installa [Git per Windows](https://git-scm.com/download/win), [Python 3](https://www.python.org/downloads/windows/) con `pip` e `venv` (consigliato 3.11–3.13) e [GCC MinGW-w64 x64](https://www.msys2.org/). Con MSYS2 puoi installare `mingw-w64-ucrt-x86_64-gcc` dal terminale UCRT64 e aggiungere `C:\msys64\ucrt64\bin` al PATH di Windows.
+Usa Windows 10 o 11 a 64 bit con una GPU Direct3D 11. **Per la versione autonoma con Play.bat e per la compilazione da sorgente** installa [Git per Windows](https://git-scm.com/download/win), [Python 3](https://www.python.org/downloads/windows/) con `pip` e `venv` (consigliato 3.11–3.13) e [GCC MinGW-w64 x64](https://www.msys2.org/). Con MSYS2 puoi installare `mingw-w64-ucrt-x86_64-gcc` dal terminale UCRT64 e aggiungere `C:\msys64\ucrt64\bin` al PATH di Windows.
 
 Apri una **nuova** finestra PowerShell. I tre comandi devono funzionare e l'ultimo deve stampare `x86_64-w64-mingw32`.
 
@@ -50,7 +52,9 @@ Al primo avvio serve accesso a Internet per recuperare Capstone e le firme OOVPA
 
 ### Avvio da RecompLauncher
 
-Dalla versione **1.1.1** lo ZIP Windows contiene `recomplauncher.json` nella cartella principale. Installa gli [strumenti per Windows](#2-prepara-windows) e riavvia RecompLauncher se hai modificato il PATH. In **Setup** scegli la cartella completa del disco PAL oppure la tua immagine Xbox ISO/XISO. Autorizza il recupero delle dipendenze mancanti e attendi la compilazione. In caso di problemi con il riconoscimento dell'immagine, scegli la cartella estratta che contiene `default.xbe`.
+1. In **Setup** scegli una ISO/XISO Xbox non compressa del disco europeo originale oppure la cartella estratta completa. Se l'immagine non viene riconosciuta, scegli la cartella che contiene `default.xbe` e `Media`. Un eseguibile PAL modificato può avere un'impronta diversa da quella supportata.
+2. Consenti il download degli strumenti portatili. La preparazione verifica le impronte SHA-256 prima dell'estrazione e usa una cartella privata in `recompdata/cache/sdk1`. Scarica Python, Capstone e XbSymbolDatabase. Se nel PATH manca GCC MinGW-w64 x64, scarica anche LLVM-MinGW. Servono fino a 205 MB di download e si consigliano 6 GB liberi per l'estrazione e la compilazione. Non servono privilegi di amministratore.
+3. Attendi la fine della compilazione. Possono servire diversi minuti. Mantieni disponibile la copia selezionata. Se la preparazione fallisce, apri `setup.log` nella cartella dati di RecompLauncher. Per errori prima dell'avvio controlla anche `launch.log`. Se segnali il problema, indica l'ultima fase e l'errore oscurando i percorsi personali. Non allegare file del gioco.
 
 **Play** avvia direttamente il gioco. Tieni premuto **Alt** all'avvio per aprire il launcher interno e configurare grafica, comandi e trucchi. RecompLauncher usa un profilo separato in `RECOMPLAUNCHER_DATA`, con le cartelle `save` e `save-cheats`. I salvataggi della versione autonoma restano al loro posto e non vengono importati automaticamente.
 

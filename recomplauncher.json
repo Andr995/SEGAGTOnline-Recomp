@@ -7,7 +7,7 @@
     {
       "id": "game",
       "label": "Sega GT Online (Europe, original Xbox) — disc image or extracted game folder",
-      "help": "Choose your PAL Xbox ISO or the complete folder containing default.xbe. First setup needs Git, Python 3 and MinGW-w64 GCC x64 on PATH.",
+      "help": "Choose the original European Xbox ISO/XISO or the full folder containing default.xbe. Use an unmodified PAL disc. Allow 6 GB free and several minutes for the first build.",
       "formats": [
         { "type": "folder" },
         { "type": "file", "extensions": ["iso", "xiso"] }
@@ -23,8 +23,8 @@
     "options": [
       {
         "id": "tools",
-        "label": "Allow setup to download translation dependencies",
-        "note": "Fetches Capstone from PyPI and XbSymbolDatabase from GitHub if missing. Game files stay on this PC.",
+        "label": "Download portable build tools for this game",
+        "note": "Python, Capstone, XbSymbolDatabase and, if needed, LLVM-MinGW (up to 205 MB). No admin rights or system installation. Game files stay on this PC.",
         "required": true,
         "args": ["--allow-downloads"]
       }

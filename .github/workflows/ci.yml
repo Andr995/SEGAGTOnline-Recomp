@@ -36,6 +36,8 @@ jobs:
           gcc --version
           python -m compileall -q tools
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force build | Out-Null
           gcc -O2 -Iruntime tools/test_input_win32.c runtime/input_win32.c -o build/test_input.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -44,17 +46,24 @@ jobs:
         id: package
         shell: pwsh
         run: .\scripts\package-windows.ps1
-      - name: Check RecompLauncher setup rejects a folder without a game
+      - name: Test RecompLauncher error reporting before any tool download
         shell: pwsh
         working-directory: ${{ steps.package.outputs.path }}
         run: |
           $manifest = Get-Content recomplauncher.json -Raw | ConvertFrom-Json
           $env:RECOMPLAUNCHER_DATA = Join-Path $env:RUNNER_TEMP 'test profile'
           New-Item -ItemType Directory -Force $env:RECOMPLAUNCHER_DATA | Out-Null
-          $arguments = $manifest.prepare.args | ForEach-Object { $_.Replace('{input:game}', $env:RECOMPLAUNCHER_DATA) }
           $exe = Join-Path $PWD $manifest.prepare.program[0]
-          $p = Start-Process $exe -ArgumentList ('"' + ($arguments -join '" "') + '"') -PassThru -WindowStyle Hidden
-          if (!$p.WaitForExit(15000) -or $p.ExitCode -ne 2) { throw 'Unexpected setup result' }
+          $iso = Join-Path $env:RECOMPLAUNCHER_DATA 'invalid disc.iso'
+          Set-Content -LiteralPath $iso -Value 'not a disc'
+          $log = Join-Path $env:RECOMPLAUNCHER_DATA 'setup.log'
+          foreach ($case in @(@($env:RECOMPLAUNCHER_DATA, 'no default.xbe'), @($iso, 'XDVDFS'))) {
+            $arguments = $manifest.prepare.args | ForEach-Object { $_.Replace('{input:game}', $case[0]) }
+            $p = Start-Process $exe -ArgumentList ('"' + ($arguments -join '" "') + '"') -PassThru -WindowStyle Hidden
+            if (!$p.WaitForExit(15000) -or $p.ExitCode -ne 2) { throw 'Unexpected setup result' }
+            if (!(Select-String -LiteralPath $log -SimpleMatch $case[1] -Quiet)) { throw 'Missing setup diagnosis' }
+          }
+          if (Test-Path "$env:RECOMPLAUNCHER_DATA/cache") { throw 'Unexpected tool download' }
       - uses: actions/upload-artifact@v7
         with:
           name: SegaGTOnline-Recomp-Windows-x64

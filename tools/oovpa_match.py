@@ -12,10 +12,7 @@ import os
 import re
 import sys
 import importlib.util
-
-spec = importlib.util.spec_from_file_location("disc", "tools/discover.py")
-disc = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(disc)
+from itertools import groupby
 
 # database dir -> sections its functions can live in
 LIBS = {"D3D8": ["D3D", "D3DX"], "DSound": ["DSOUND"], "XGraphic": ["XGRPH"], "Xapi": ["XPP", ".text"]}
@@ -42,7 +39,28 @@ def parse_file(path):
     return out
 
 
+def matches(img, lo, hi, pairs):
+    """Find a contiguous run in native code before checking all sparse offsets."""
+    items = sorted(pairs.items())
+    if hi - lo <= items[-1][0] or any(v > 255 for _, v in items):
+        return
+    runs = groupby(enumerate(items), key=lambda row: row[1][0] - row[0])
+    anchor = max(([pair for _, pair in group] for _, group in runs), key=len)
+    delta = anchor[0][0]
+    needle = bytes(v for _, v in anchor)
+    end = hi - items[-1][0] + delta + len(needle) - 1
+    pos = img.find(needle, lo + delta, end)
+    while pos >= 0:
+        start = pos - delta
+        if all(img[start + k] == v for k, v in items):
+            yield start
+        pos = img.find(needle, pos + 1, end)
+
+
 def main():
+    spec = importlib.util.spec_from_file_location("disc", "tools/discover.py")
+    disc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(disc)
     xbe, outp = sys.argv[1], sys.argv[2]
     build = int(sys.argv[3]) if len(sys.argv) > 3 else 5659
     base, img, secs, entry, thunk = disc.load_xbe(xbe)
@@ -59,15 +77,13 @@ def main():
             va, vs, _ = secs[sec]
             lo, hi = va - base, va - base + vs
             for name, (ver, pairs) in best.items():
-                items = sorted(pairs.items())
-                span = items[-1][0]
-                for o in range(lo, hi - span):
-                    if all(img[o + k] == v for k, v in items):
-                        result.setdefault(hex(base + o), []).append({"name": name, "lib": lib, "version": ver})
+                for o in matches(img, lo, hi, pairs):
+                    result.setdefault(hex(base + o), []).append({"name": name, "lib": lib, "version": ver})
     json.dump(result, open(outp, "w"), indent=1, sort_keys=True)
     named = len(result)
     multi = sum(1 for v in result.values() if len(v) > 1)
     print(f"{named} addresses named, {multi} with more than one candidate")
 
 
-main()
+if __name__ == "__main__":
+    main()

@@ -11,7 +11,7 @@ try {
     if ($LASTEXITCODE) { throw 'Run this script from a Git checkout.' }
     $files = @($files | Where-Object {
         $_ -notmatch '/' -or
-        $_ -match '^scripts/(setup|prepare|build-ngx|fetch_oovpa)\.ps1$' -or
+        $_ -match '^scripts/(setup|prepare|build-ngx|fetch_oovpa|launcher-tools)\.ps1$' -or
         $_ -match '^runtime/[\w_]+\.(c|cpp|h|hlsl|rc)$' -or
         $_ -match '^runtime/data/(xboxkrnl\.def|libnames\.txt|patches\.txt|supported_xbe\.sha256)$' -or
         $_ -match '^tools/[\w_]+\.(py|c)$' -or
@@ -37,7 +37,7 @@ try {
         if ($LASTEXITCODE) { throw 'Cannot inspect runtime imports.' }
         $external = $imports | Select-String 'DLL Name:\s+(lib(winpthread|gcc|stdc\+\+|ssp|atomic)|msys-|cygwin)'
         if ($external) { throw "Non-portable toolchain dependency: $external" }
-        foreach ($file in 'build/SegaGTOnlineRecomp.exe','build/libstw.dll.a','build_id.txt','Play.bat','scripts/fetch_oovpa.ps1','runtime/data/supported_xbe.sha256','tools/lift.py','tools/compile_lifted.py') {
+        foreach ($file in 'build/SegaGTOnlineRecomp.exe','build/libstw.dll.a','build_id.txt','Play.bat','scripts/fetch_oovpa.ps1','scripts/launcher-tools.ps1','runtime/data/supported_xbe.sha256','tools/lift.py','tools/compile_lifted.py') {
             if (!(Test-Path -LiteralPath $file -PathType Leaf) -or !(Get-Item -LiteralPath $file).Length) { throw "Missing $file" }
         }
         $unexpected = Get-ChildItem build -Recurse -File | Where-Object { $_.Name -notin 'SegaGTOnlineRecomp.exe','libstw.dll.a','xbe_id.h' }

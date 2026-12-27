@@ -216,6 +216,10 @@ static int run_cmd_win(const char *cwd, const char * const *argv, StwPrepLog log
     return (int)exit_code;
 }
 
+static void check_target(const char *line, void *ctx) {
+    if (!strcmp(line, "x86_64-w64-mingw32")) *(int *)ctx = 1;
+}
+
 static int find_compiler(char *out, size_t n, volatile int *cancel, void *ctx) {
     const char *cands[] = { getenv("CC"), "gcc", "clang", "C:/Program Files (x86)/Simply Fortran 3/mingw-w64/bin/gcc.exe", NULL };
     for (int i = 0; i < 4; i++) {
@@ -249,7 +253,7 @@ static int find_implib(const char *res_abs, char *out, size_t n) {
 }
 
 #define NSTEPS 8
-int stw_prepare_game(const char *game_root, StwPrepLog log, StwPrepStep step, volatile int *cancel, void *ctx, char *err, size_t errlen) {
+static int prepare_game(const char *game_root, StwPrepLog log, StwPrepStep step, volatile int *cancel, void *ctx, char *err, size_t errlen, int portable) {
     char res_abs[1200];
     if (!_fullpath(res_abs, stw_resources_dir(), sizeof res_abs))
         snprintf(res_abs, sizeof res_abs, "%s", stw_resources_dir());
@@ -264,7 +268,7 @@ int stw_prepare_game(const char *game_root, StwPrepLog log, StwPrepStep step, vo
 
     char key[200], wsp[1300], lib[1300];
     snprintf(key, sizeof key, "%.8s-%.12s", stw_supported_xbe_hash(), stw_build_id());
-    snprintf(wsp, sizeof wsp, "%s/work/%s", stw_data_dir(), key);
+    snprintf(wsp, sizeof wsp, "%s/%s/%s", stw_data_dir(), portable ? "cache/work1" : "work", key);
     if (_fullpath(lib, wsp, sizeof lib)) {
         for (char *q = lib; *q; q++) if (*q == '\\') *q = '/';
         snprintf(wsp, sizeof wsp, "%s", lib);
@@ -284,7 +288,7 @@ int stw_prepare_game(const char *game_root, StwPrepLog log, StwPrepStep step, vo
 
     STEP(0, "Checking compiler and tools");
     char cc_bin[512] = "", implib[1300] = "";
-    if (!find_compiler(cc_bin, sizeof cc_bin, cancel, ctx))
+    if (!portable && !find_compiler(cc_bin, sizeof cc_bin, cancel, ctx))
         FAIL("No C compiler (gcc or clang) found in PATH. Install MinGW-w64 or LLVM/Clang and try again.");
     if (!find_implib(res_abs, implib, sizeof implib))
         FAIL("Runtime import library libstw.dll.a is missing next to SegaGTOnlineRecomp.exe or in build/.");
@@ -296,13 +300,35 @@ int stw_prepare_game(const char *game_root, StwPrepLog log, StwPrepStep step, vo
 
     /* Ensure OOVPA database is present */
     char oovpa_probe[1400], cache[1200];
-    int portable = getenv("RECOMPLAUNCHER_DATA") && *getenv("RECOMPLAUNCHER_DATA");
     if (portable) {
-        stw_path(cache, sizeof cache, "cache");
+        stw_path(cache, sizeof cache, "cache/sdk1");
         mkdirs(cache);
+        /* Use an existing MinGW x64 GCC only if it targets the right ABI.
+         * Otherwise use the private compiler without changing the system PATH. */
+        int has_gcc = 0;
+        const char *path = getenv("PATH");
+        DWORD found = path && *path ? SearchPathA(path, "gcc.exe", NULL, sizeof cc_bin, cc_bin, NULL) : 0;
+        if (found && found < sizeof cc_bin) {
+            const char *check[] = { cc_bin, "-dumpmachine", NULL };
+            if (run_cmd_win(NULL, check, check_target, cancel, &has_gcc)) has_gcc = 0;
+        }
+        char helper[1400], shell[1200];
+        snprintf(helper, sizeof helper, "%s/scripts/launcher-tools.ps1", res_abs);
+        UINT size = GetSystemDirectoryA(shell, MAX_PATH);
+        if (!size || size >= MAX_PATH) FAIL("Cannot locate Windows PowerShell.");
+        strcat(shell, "\\WindowsPowerShell\\v1.0\\powershell.exe");
+        const char *av[] = { shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+            "-File", helper, "-Cache", cache, has_gcc ? NULL : "-NeedCompiler", NULL };
+        int rc = run_cmd_win(res_abs, av, log, cancel, ctx);
+        if (rc) FAIL(rc == -1 ? "cancelled" : "Could not prepare portable tools. Check the connection and setup.log.");
+        if (!has_gcc) {
+            if (strlen(cache) + sizeof "/cc/bin/clang.exe" > sizeof cc_bin) FAIL("Installation path too long.");
+            snprintf(cc_bin, sizeof cc_bin, "%s/cc/bin/clang.exe", cache);
+        }
     } else snprintf(cache,sizeof cache,"%s",res_abs);
     snprintf(oovpa_probe, sizeof oovpa_probe, "%s/tools/oovpa/OOVPA.h", cache);
     if (access(oovpa_probe, R_OK) != 0) {
+        if (portable) FAIL("Missing Xbox symbol database in the tool cache.");
         char fetch_ps1[1300];
         snprintf(fetch_ps1, sizeof fetch_ps1, "%s/scripts/fetch_oovpa.ps1", res_abs);
         if (access(fetch_ps1, R_OK) == 0) {
@@ -338,7 +364,13 @@ int stw_prepare_game(const char *game_root, StwPrepLog log, StwPrepStep step, vo
     snprintf(cand1, sizeof cand1, "%s/.venv/Scripts/python.exe", res_abs);
     snprintf(cand2, sizeof cand2, "%s/venv/Scripts/python.exe", stw_data_dir());
     const char *py_cands[] = { cand1, cand2, "python", "py", NULL };
-    for (int i = 0; py_cands[i]; i++) {
+    if (portable) {
+        snprintf(py, sizeof py, "%s/py/python.exe", cache);
+        const char *probe[] = { py, "-I", "-c", "import capstone", NULL };
+        if (run_cmd_win(wsp, probe, log, cancel, ctx))
+            FAIL("Cannot run portable Python with Capstone. Check setup.log.");
+    }
+    for (int i = 0; !portable && py_cands[i]; i++) {
         const char *av[] = { py_cands[i], "-c", "import capstone", NULL };
         if (run_cmd_win(wsp, av, NULL, cancel, ctx) == 0) {
             snprintf(py, sizeof py, "%s", py_cands[i]);
@@ -436,13 +468,28 @@ int stw_prepare_game(const char *game_root, StwPrepLog log, StwPrepStep step, vo
 #undef STEP
 }
 
+int stw_prepare_game(const char *game_root, StwPrepLog log, StwPrepStep step, volatile int *cancel, void *ctx, char *err, size_t errlen) {
+    return prepare_game(game_root, log, step, cancel, ctx, err, errlen, 0);
+}
+
 /* RecompLauncher runs prepare without a window and reads progress on stdout. */
 static void rl_log(const char *line, void *ctx) {
-    (void)ctx;
     fprintf(stderr, "%s\n", line);
+    if (ctx) {
+        fprintf((FILE *)ctx, "%s\n", line);
+        fflush((FILE *)ctx);
+    }
+    int current, total;
+    if (!strncmp(line, "Fetching ", 9)) {
+        printf("progress 0.250 %s\n", line);
+        fflush(stdout);
+    } else if (sscanf(line, "[%d/%d]", &current, &total) == 2 && total > 0 && current >= 0 && current <= total) {
+        printf("progress %.3f Compiling (%d/%d)\n", 0.90 + 0.09 * current / total, current, total);
+        fflush(stdout);
+    }
 }
 static void rl_step(int index, int total, const char *title, void *ctx) {
-    (void)ctx;
+    if (ctx) rl_log(title, ctx);
     printf("progress %.3f %s\n", 0.2 + 0.8 * index / total, title);
     fflush(stdout);
 }
@@ -473,10 +520,18 @@ static int rl_extract(const char *game, const char *root, char *err, size_t len)
     uint32_t size = 0;
     uint8_t *xbe = iso ? xiso_read_file(iso, "default.xbe", &size) : NULL;
     int valid = xbe && stw_bytes_match_build(xbe, size);
-    free(xbe);
     int ok = 0;
-    if (!valid) {
-        snprintf(err, len, "Select a valid Sega GT Online (Europe) Xbox disc image.");
+    if (!iso) {
+        snprintf(err, len, "Cannot read Xbox XDVDFS. Select an uncompressed ISO/XISO or the extracted PAL folder.");
+    } else if (!xbe || !size) {
+        snprintf(err, len, "Cannot read default.xbe from the Xbox disc. Try the complete extracted folder.");
+    } else if (!valid) {
+        unsigned char digest[32];
+        char actual[65];
+        stw_sha256(xbe, size, digest);
+        for (int i = 0; i < 32; ++i) snprintf(actual + 2*i, 3, "%02x", digest[i]);
+        snprintf(err, len, "Unsupported default.xbe. Use the original unmodified European disc. Expected SHA-256: %s. Found: %s",
+                 stw_supported_xbe_hash(), actual);
     } else if (GetFileAttributesA(root) != INVALID_FILE_ATTRIBUTES) {
         ok = rl_valid(root, err, len);
     } else {
@@ -494,33 +549,44 @@ static int rl_extract(const char *game, const char *root, char *err, size_t len)
             if (!ok) rmdirs_win(tmp);
         }
     }
+    free(xbe);
     if (iso) xiso_close(iso);
     return ok;
 }
 
 int stw_launcher_setup(const char *game, int prepare, int downloads) {
     char root[1024], err[1024] = "Cannot find the selected game.";
+    char logpath[1200];
+    stw_path(logpath, sizeof logpath, prepare ? "setup.log" : "launch.log");
+    FILE *log = fopen(logpath, "w");
     DWORD attr = GetFileAttributesA(game);
     if (attr == INVALID_FILE_ATTRIBUTES || !_fullpath(root, game, sizeof root)) goto failed;
     if (!(attr & FILE_ATTRIBUTE_DIRECTORY)) {
         if (strlen(stw_data_dir()) + sizeof "/game_disc" > sizeof root) goto failed;
         stw_path(root, sizeof root, "game_disc");
-        if (prepare && !rl_extract(game, root, err, sizeof err)) goto failed;
+        if (prepare) {
+            rl_log("Checking Xbox disc and PAL executable", log);
+            if (!rl_extract(game, root, err, sizeof err)) goto failed;
+        }
     }
     if (!rl_valid(root, err, sizeof err)) goto failed;
     stw_set_game_root(root);
     if (stw_lifted_ready()) {
-        if (prepare) rl_step(1, 1, "Already prepared", NULL);
-        return 0;
+        if (prepare) rl_step(1, 1, "Already prepared", log);
+        goto success;
     }
     if (!prepare || !downloads) {
-        fprintf(stderr, "Run setup with permission to download translation dependencies.\n");
-        return 2;
+        snprintf(err, sizeof err, "Run setup with permission to download translation dependencies.");
+        goto failed;
     }
     SetEnvironmentVariableA("GIT_TERMINAL_PROMPT", "0");
     volatile int cancel = 0;
-    if (!stw_prepare_game(stw_game_root(), rl_log, rl_step, &cancel, NULL, err, sizeof err)) return 0;
+    if (prepare_game(stw_game_root(), rl_log, rl_step, &cancel, log, err, sizeof err, 1)) goto failed;
+success:
+    if (log) fclose(log);
+    return 0;
 failed:
-    fprintf(stderr, "%s\n", err);
+    rl_log(err, log);
+    if (log) fclose(log);
     return 2;
 }
