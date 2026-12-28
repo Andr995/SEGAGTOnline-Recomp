@@ -55,16 +55,18 @@ static void free_insert(uint32_t addr, uint32_t size) {
     int lo = 0, hi = nfree;
     while (lo < hi) { int m = (lo + hi) / 2; if (freel[m].addr < addr) lo = m + 1; else hi = m; }
     int i = lo;
-    if (i > 0 && freel[i - 1].addr + freel[i - 1].size == addr) {            /* merge with the block before */
+    /* Never straddle the end of the console's 64 MB mirror. Reuse an
+     * overflow range only after trying all the physical RAM below it. */
+    if (i > 0 && addr != RAM_END && freel[i - 1].addr + freel[i - 1].size == addr) {
         freel[i - 1].size += size;
-        if (i < nfree && freel[i - 1].addr + freel[i - 1].size == freel[i].addr) {   /* ... and the one after */
+        if (i < nfree && freel[i].addr != RAM_END && freel[i - 1].addr + freel[i - 1].size == freel[i].addr) {
             freel[i - 1].size += freel[i].size;
             memmove(&freel[i], &freel[i + 1], (nfree - i - 1) * sizeof *freel);
             nfree--;
         }
         return;
     }
-    if (i < nfree && addr + size == freel[i].addr) { freel[i].addr = addr; freel[i].size += size; return; }
+    if (i < nfree && freel[i].addr != RAM_END && addr + size == freel[i].addr) { freel[i].addr = addr; freel[i].size += size; return; }
     if (nfree == capfree) { capfree *= 2; freel = realloc(freel, capfree * sizeof *freel); }
     memmove(&freel[i + 1], &freel[i], (nfree - i) * sizeof *freel);
     freel[i] = (Range){ addr, size };
@@ -94,9 +96,9 @@ static uint32_t heap_take(uint32_t size, uint32_t align) {            /* caller 
     static int warned;                                                  /* the 64 MB are used up: go beyond them like the old allocator did */
     if (!warned++) fprintf(stderr, "stw: guest heap exhausted (%llu MB in use, %llu MB permanent): allocating beyond the console's 64 MB\n",
                            (unsigned long long)(heap_used >> 20), (unsigned long long)(heap_perm >> 20));
-    heap_top = (heap_top + align - 1) & ~(align - 1);
-    uint32_t p = heap_top;
-    heap_top += size;
+    uint32_t p = (heap_top + align - 1) & ~(align - 1);
+    if (p > heap_top) free_insert(heap_top, p - heap_top);
+    heap_top = p + size;
     return p;
 }
 static void track_add(uint32_t addr, uint32_t size) {
@@ -118,6 +120,7 @@ uint32_t guest_alloc(uint32_t size, uint32_t align) {                    /* perm
     return p;
 }
 static uint32_t alloc_tracked(uint32_t size, uint32_t align) {          /* freed by the game through ExFreePool / MmFreeContiguousMemory / NtFreeVirtualMemory */
+    if (!size) size = 1;   /* record the same nonzero extent that heap_take reserves */
     pthread_mutex_lock(&heap_lock);
     uint32_t p = heap_take(size, align);
     track_add(p, size);
@@ -134,11 +137,11 @@ static int free_tracked(uint32_t addr) {                                 /* 1 if
 #ifdef _WIN32
         /* A surface may still have a deferred readback when the game
          * releases it. Discard its GPU contents before the range is reused. */
-        gpu_cpu_wrote(addr, size);
+        gpu_guest_freed(addr, size);
 #endif
         ht[i].addr = HT_TOMB;
         heap_used -= size; heap_frees++;
-        if (addr + size <= RAM_END) free_insert(addr, size);
+        free_insert(addr, size);
     }
     pthread_mutex_unlock(&heap_lock);
     return i >= 0;
@@ -695,6 +698,8 @@ uint32_t k_MmFreeSystemMemory(CPU *c, const uint32_t *a) {         /* BaseAddres
     free_tracked(a[0]);
     return a[1];
 }
+uint32_t guest_alloc_temp(uint32_t size, uint32_t align) { return alloc_tracked(size, align); }
+void guest_free_temp(uint32_t base) { if (base) free_tracked(base); }
 uint32_t k_MmCreateKernelStack(CPU *c, const uint32_t *a) {        /* NumberOfBytes, DebuggerThread */
     (void)c;
     uint32_t sz = a[0] ? a[0] : 0x4000u;

@@ -26,6 +26,8 @@ void kernel_init(void);
 
 /* guest memory helpers */
 uint32_t guest_alloc(uint32_t size, uint32_t align);
+uint32_t guest_alloc_temp(uint32_t size, uint32_t align);
+void guest_free_temp(uint32_t base);
 void guest_backtrace(CPU *c);
 uint32_t guest_call(CPU *c, uint32_t fn, int nargs, const uint32_t *args);   /* stdcall into guest code */  /* bump allocator for the guest heap */
 

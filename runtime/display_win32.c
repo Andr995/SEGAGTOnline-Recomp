@@ -2231,10 +2231,13 @@ void display_present(uint32_t fb, uint32_t pitch, uint32_t width, uint32_t heigh
 }
 
 void display_present_tex(void *gpu_srv, uint32_t width, uint32_t height) {
-    if (!p_swap || !gpu_srv) return;
-    gpu_d3d11_lock();
-    draw_srv_locked((ID3D11ShaderResourceView *)gpu_srv, width, height, 1);
-    gpu_d3d11_unlock();
+    if (!gpu_srv) return;
+    if (p_swap) {
+        gpu_d3d11_lock();
+        draw_srv_locked((ID3D11ShaderResourceView *)gpu_srv, width, height, 1);
+        gpu_d3d11_unlock();
+    }
+    ID3D11ShaderResourceView_Release((ID3D11ShaderResourceView *)gpu_srv);
 }
 
 void display_present_ptr(const void *px, uint32_t pitch, uint32_t width, uint32_t height) {

@@ -53,6 +53,7 @@ typedef struct {
     float p3[3], mind, maxd;             /* DS3D buffer parameters */
     /* buffers */
     uint32_t data, bytes, pstart, plen;   /* play region in bytes; plen 0 = to the end */
+    uint32_t owned_data;                 /* SetBufferData may point at memory owned by the game. */
     int playing, paused, looping;
     double pos;                           /* in source frames from `data` (streams: from the head packet) */
     int32_t vol_mb, pitch, have_pitch;
@@ -566,7 +567,7 @@ static void audio_init(void) {
 
 /* ---- guest objects ---- */
 static uint32_t new_object(uint32_t vtbl, int voice) {
-    uint32_t o = guest_alloc(64, 16);
+    uint32_t o = guest_alloc_temp(64, 16);
     memset(G + o, 0, 64);
     ST32(o, vtbl);
     ST32(o + 4, 1);
@@ -615,7 +616,7 @@ uint32_t lib_DS_CreateSoundBuffer(CPU *c, const uint32_t *a) {   /* (pds, DSBUFF
         voices[i].ctrl3d = d && (LD32(d + 4) & 0x10);
         if (d && LD32(d + 8)) {                             /* the driver owns the memory: not used by this game, allocate it anyway */
             voices[i].bytes = LD32(d + 8);
-            voices[i].data = guest_alloc(voices[i].bytes, 16);
+            voices[i].data = voices[i].owned_data = guest_alloc_temp(voices[i].bytes, 16);
             memset(G + voices[i].data, 0, voices[i].bytes);
         }
         TR("CreateSoundBuffer -> voice %d  flags=%#x bytes=%u tag=%#x ch=%d rate=%d bits=%d align=%d\n", i, d ? LD32(d + 4) : 0, d ? LD32(d + 8) : 0,
@@ -706,7 +707,8 @@ uint32_t lib_DS_Lock(CPU *c, const uint32_t *a) {                /* (pBuf, dwOff
     if (v && v->kind == K_BUFFER) {
         if (!v->data || !v->bytes) {
             v->bytes = v->bytes ? v->bytes : 65536u;
-            v->data = guest_alloc(v->bytes, 16);
+            guest_free_temp(v->owned_data);
+            v->data = v->owned_data = guest_alloc_temp(v->bytes, 16);
             memset(G + v->data, 0, v->bytes);
         }
         uint32_t off = (a[7] & 2u) ? 0u : (a[1] % v->bytes);
@@ -815,15 +817,20 @@ uint32_t lib_DS_Release(CPU *c, const uint32_t *a) {             /* any DirectSo
     uint32_t r = LD32(a[0] + 4);
     if (r) ST32(a[0] + 4, --r);
     if (!r) {
+        uint32_t owned = 0;
         pthread_mutex_lock(&amu);
         Voice *v = vof(a[0]);
         if (v) {
             while (v->qcount > 0) { complete(&v->q[v->qhead], 0, 0x80004004); v->qhead = (v->qhead + 1) % MAXPKT; v->qcount--; }
             fade_stop(v);
+            owned = v->owned_data;
+            v->owned_data = 0;
             v->used = 0;
         }
         pthread_mutex_unlock(&amu);
         ST32(a[0] + 12, 0);
+        guest_free_temp(owned);
+        guest_free_temp(a[0]);
     }
     return r;
 }

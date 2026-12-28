@@ -80,7 +80,18 @@ static inline int flip_blocked(void) {
 static struct { uint32_t get, data; uint32_t kind; } swm_ring[32];   /* STW_STALLDUMP: last software-method events (kind 1 raised, 2 acknowledged) */
 static volatile uint32_t swm_n;
 static void swm_note(uint32_t get, uint32_t data, uint32_t kind) { uint32_t i = __atomic_fetch_add(&swm_n, 1, __ATOMIC_RELAXED) & 31; swm_ring[i].get = get; swm_ring[i].data = data; swm_ring[i].kind = kind; }
-static volatile int pusher_stalled;                  /* a software method (NO_OPERATION with data) is waiting for the driver's ISR */
+/* Use the hardware interrupt bit itself as the stall latch. With a separate
+ * flag a vblank ISR could acknowledge the interrupt before the pusher set
+ * the flag, leaving scanout running forever on the last rendered frame. */
+#define PGRAPH_NOTIFY (1u << 20)
+static inline int pusher_stalled(void) {
+    return (__atomic_load_n((uint32_t *)(G + REG(0x400100)), __ATOMIC_ACQUIRE) & PGRAPH_NOTIFY) != 0;
+}
+static void raise_notification(uint32_t get, uint32_t data, uint32_t kind) {
+    swm_note(get, data, kind);
+    __atomic_fetch_or((uint32_t *)(G + REG(0x400100)), PGRAPH_NOTIFY, __ATOMIC_RELEASE);
+    nv2a_update_pmc();
+}
 
 /* ---- instance memory: RAMHT (handle -> object instance) and DMA objects ---- */
 #define PRAMIN(off) (NV2A_PRAMIN + (off))
@@ -475,8 +486,9 @@ static void immediate_vertex(void) {                         /* attribute 0 was 
 }
 
 static uint32_t meth_cnt[0x800], meth_last[0x800];       /* STW_METHODS=1: histogram of kelvin methods, printed every 30 s */
+static int trace_methods;
 static void kelvin_method(uint32_t method, uint32_t data) {
-    if ((method >> 2) < 0x800) { meth_cnt[method >> 2]++; meth_last[method >> 2] = data; }
+    if (trace_methods && (method >> 2) < 0x800) { meth_cnt[method >> 2]++; meth_last[method >> 2] = data; }
     switch (method) {
     case 0x180: pg.dma_notify = data; break;
     case 0x184: pg.dma_a = data; break;
@@ -497,10 +509,7 @@ static void kelvin_method(uint32_t method, uint32_t data) {
             ST32RAW(REG(0x400704), (0u << 20) | (pg.cur_sub << 16) | method);    /* TRAPPED_ADDR: chid, subchannel, method */
             ST32RAW(REG(0x400708), data);                                  /* TRAPPED_DATA_LOW */
             ST32RAW(REG(0x400108), 1);                                     /* NSOURCE: notification */
-            ST32RAW(REG(0x400100), LD32(REG(0x400100)) | (1u << 20));      /* INTR: error */
-            swm_note(LD32(NV2A_USER + 0x44), data, 1);
-            pusher_stalled = 1;
-            nv2a_update_pmc();
+            raise_notification(LD32(NV2A_USER + 0x44), data, 1);
         }
         break;
     case 0x1d6c: pg.semaphore_offset = data; break;                       /* SET_SEMAPHORE_OFFSET */
@@ -743,30 +752,65 @@ static void slot_watch(void) {
         if (now - wslot[i].t_rec < 1000000ull || (get >= r && get < r + 0x10)) continue;   /* the pusher may not have consumed it yet */
         if (wslot[i].state == 1) { wslot[i].state = 2; wslot[i].t_seen = now; continue; }
         if (now - wslot[i].t_seen < 300000ull) continue;                       /* the driver undoes a patch it no longer needs within microseconds */
-        if (pusher_stalled || (LD32(REG(0x400100)) & (1u << 20))) continue;    /* the interrupt registers are busy: try again */
+        if (pusher_stalled()) continue;    /* the interrupt registers are busy: try again */
         gpu_sync_fences();
         fprintf(stderr, "stw: wait slot %#x patched after the pusher passed it (data %#x): delivering the missed interrupt\n", r, data);
         ST32RAW(REG(0x400704), 0x100);                                         /* TRAPPED_ADDR: subchannel 0, NO_OPERATION */
         ST32RAW(REG(0x400708), data);
         ST32RAW(REG(0x400108), 1);
-        ST32RAW(REG(0x400100), LD32(REG(0x400100)) | (1u << 20));
-        swm_note(get, data, 3);
-        pusher_stalled = 1;
-        nv2a_update_pmc();
+        raise_notification(get, data, 3);
         wslot[i].state = 0;
     }
+}
+
+/* A complete array upload has no intermediate side effects. Keep split
+ * packets, buffer growth, tracing and all synchronizing methods on the
+ * word-by-word path. GET is still published at each command boundary. */
+static int upload_packet(uint32_t get, uint32_t put) {
+    uint32_t n = run.rem, m = run.method;
+    if (n < 4 || gpu_trace || trace_methods || pg.subch_class[run.sub] != CLS_KELVIN ||
+        get + 4*n > 0x04000000u || (put > get && put < get + 4*n)) return 0;
+    if (run.inc) {
+        if ((m & 15) || (n & 3) || n > 32) return 0;
+        if (m >= 0xb00 && m + 4*n <= 0xb80 && pg.prog_ld <= 136 - n/4) {
+            memcpy(pg.prog + 4*pg.prog_ld, G + get, 4*n);
+            pg.prog_ld += n/4;
+        } else if (m >= 0xb80 && m + 4*n <= 0xc00 && pg.const_ld <= 192 - n/4) {
+            memcpy(pg.consts + 4*pg.const_ld, G + get, 4*n);
+            pg.const_ld += n/4;
+        } else return 0;
+        run.method += 4*n;
+    } else if (m == 0x1818 && n <= pg.cap_inl - pg.n_inl) {
+        memcpy(pg.inl + pg.n_inl, G + get, 4*n);
+        pg.n_inl += n;
+    } else if (m == 0x1800 && 2*n <= pg.cap_elems - pg.n_elems) {
+        uint32_t *dst = pg.elems + pg.n_elems;
+        for (uint32_t i = 0; i < n; ++i) {
+            uint32_t pair = LD32(get + 4*i);
+            dst[2*i] = pair & 0xffff;
+            dst[2*i+1] = pair >> 16;
+        }
+        pg.n_elems += 2*n;
+    } else return 0;
+    pg.cur_sub = run.sub;
+    return 1;
 }
 
 static uint32_t pusher_run(uint32_t get, uint32_t put) {
     static uint32_t ret_addr;
     int guard = 0;
-    while (get != put && !pusher_stalled && !flip_blocked() && guard++ < (1 << 22)) {
+    while (get != put && !pusher_stalled() && !flip_blocked() && guard++ < (1 << 22)) {
         if (get >= 0x04000000u) {                                       /* a jump left the 64 MB of RAM: garbage in the push buffer; drop what is queued */
             fprintf(stderr, "stw: push buffer jump to %#x (put %#x); discarding\n", get, put);
             return put;
         }
         if (run.rem) {                                                  /* the rest of a method run that an earlier call had to leave (PUT or a stall hit mid-run) */
-            while (run.rem && get != put && !pusher_stalled) {
+            if (upload_packet(get, put)) {
+                get += 4*run.rem;
+                run.rem = 0;
+                continue;
+            }
+            while (run.rem && get != put && !pusher_stalled()) {
                 nv_method(run.sub, run.method, LD32(get));
                 get += 4;
                 if (run.method == 0x1d70) slot_record(get);                       /* the reserved pair that follows a fence */
@@ -802,6 +846,7 @@ static uint32_t pusher_run(uint32_t get, uint32_t put) {
 static void *device_thread(void *arg) {
     (void)arg;
     gpu_trace = getenv("STW_GPUTRACE") ? atoi(getenv("STW_GPUTRACE")) : 0;
+    trace_methods = getenv("STW_METHODS") != NULL;
     struct timespec t0;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     for (;;) {
@@ -840,7 +885,7 @@ static void *device_thread(void *arg) {
                 rt_dump_rings();
             }
         }
-        if (getenv("STW_METHODS")) {
+        if (trace_methods) {
             static struct timespec lm; if (!lm.tv_sec) lm = t;
             if (t.tv_sec - lm.tv_sec >= 30) {
                 lm = t;
@@ -901,11 +946,16 @@ static void *device_thread(void *arg) {
 /* PMC_INTR_0 is the OR of the engines' pending status: PBUS 28, PCRTC 24, PTIMER 20, PGRAPH 12, PFIFO 8. */
 void kobj_poke_interrupt(void);
 void nv2a_update_pmc(void) {
+    /* Acknowledge and raise run on different threads. Serialize the entire
+     * summary update so an older snapshot cannot hide a new interrupt. */
+    static pthread_mutex_t pmc_lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&pmc_lock);
     static const struct { uint32_t reg; int bit; } src[] = {
         { 0x001100, 28 }, { 0x600100, 24 }, { 0x009100, 20 }, { 0x400100, 12 }, { 0x002100, 8 } };
     uint32_t v = LD32(REG(0x100)) & (1u << 31);
     for (int i = 0; i < 5; i++) if (LD32(REG(src[i].reg))) v |= 1u << src[i].bit;
     ST32RAW(REG(0x100), v);
+    pthread_mutex_unlock(&pmc_lock);
     if (v) kobj_poke_interrupt();                      /* something is pending: let the ISR run without delay */
 }
 
@@ -927,8 +977,10 @@ void mmio_write(uint32_t addr, int size, uint64_t value) {
         return;
     case 0x001100: case 0x002100: case 0x009100: case 0x400100: case 0x600100:
         /* PBUS / PFIFO / PTIMER / PGRAPH / PCRTC INTR_0: write 1 to clear */
-        ST32RAW(addr, LD32(addr) & ~v);
-        if (off == 0x400100 && !(LD32(addr) & (1u << 20))) { if (pusher_stalled) swm_note(LD32(NV2A_USER + 0x44), 0, 2); pusher_stalled = 0; }      /* the ISR acknowledged the software method */
+        if (off == 0x400100) {
+            uint32_t old = __atomic_fetch_and((uint32_t *)(G + addr), ~v, __ATOMIC_ACQ_REL);
+            if (old & v & PGRAPH_NOTIFY) swm_note(LD32(NV2A_USER + 0x44), 0, 2);
+        } else ST32RAW(addr, LD32(addr) & ~v);
         nv2a_update_pmc();
         return;
     case 0x003214: case 0x002400:                      /* PFIFO CACHE1 / RUNOUT status: hardware-owned */

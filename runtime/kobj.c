@@ -335,10 +335,9 @@ static int timer_slot(uint32_t obj, int create) {
     if (create && free >= 0) { timers[free].obj = obj; return free; }
     return -1;
 }
-static void timer_arm(uint32_t obj, uint32_t due_ptr, int64_t period_ms, uint32_t dpc) {
+static void timer_arm(uint32_t obj, int64_t v, int64_t period_ms, uint32_t dpc) {
     int s = timer_slot(obj, 1);
     if (s < 0) { fprintf(stderr, "stw: out of timers\n"); exit(1); }
-    int64_t v = (int64_t)(LD32(due_ptr) | ((uint64_t)LD32(due_ptr + 4) << 32));
     timers[s].due_ns = v < 0 ? now_ns() + (-v) * 100 : (v - 116444736000000000ll) * 100;
     timers[s].period_ns = period_ms * 1000000;
     timers[s].dpc = dpc;
@@ -359,18 +358,14 @@ uint32_t k_KeInitializeTimerEx(CPU *c, const uint32_t *a) {     /* Timer, Type (
 }
 uint32_t k_KeSetTimer(CPU *c, const uint32_t *a) {              /* Timer, DueTime(LARGE_INTEGER by value), Dpc */
     (void)c;                                                      /* a[1],a[2] = DueTime lo/hi */
-    uint32_t tmp = guest_alloc(8, 8);
-    ST32(tmp, a[1]); ST32(tmp + 4, a[2]);
     uint32_t was = timer_cancel(a[0]);
-    timer_arm(a[0], tmp, 0, a[3]);
+    timer_arm(a[0], (int64_t)(a[1] | ((uint64_t)a[2] << 32)), 0, a[3]);
     return was;
 }
 uint32_t k_KeSetTimerEx(CPU *c, const uint32_t *a) {            /* Timer, DueTimeLo, DueTimeHi, Period, Dpc */
     (void)c;
-    uint32_t tmp = guest_alloc(8, 8);
-    ST32(tmp, a[1]); ST32(tmp + 4, a[2]);
     uint32_t was = timer_cancel(a[0]);
-    timer_arm(a[0], tmp, (int32_t)a[3], a[4]);
+    timer_arm(a[0], (int64_t)(a[1] | ((uint64_t)a[2] << 32)), (int32_t)a[3], a[4]);
     return was;
 }
 uint32_t k_KeCancelTimer(CPU *c, const uint32_t *a) { (void)c; return timer_cancel(a[0]); }
@@ -385,7 +380,7 @@ uint32_t k_NtSetTimerEx(CPU *c, const uint32_t *a) {            /* Handle, DueTi
     (void)c;
     uint32_t o = handle_obj(a[0]);
     if (!o) return STATUS_INVALID_HANDLE;
-    timer_arm(o, a[1], (int32_t)a[5], 0);
+    timer_arm(o, (int64_t)(LD32(a[1]) | ((uint64_t)LD32(a[1] + 4) << 32)), (int32_t)a[5], 0);
     return STATUS_SUCCESS;
 }
 uint32_t k_NtCancelTimer(CPU *c, const uint32_t *a) {
@@ -437,10 +432,21 @@ uint32_t kpcr_new(uint32_t stack_top, uint32_t stack_size) {
 }
 
 typedef struct { uint32_t routine, ctx1, ctx2, stack_top, stack_size, fs; } ThreadStart;
+/* Keep the guest thread object alive for outstanding handles. Only the
+ * worker's own stack can be recycled on return or explicit termination. */
+static __thread uint32_t worker_stack;
+static void finish_thread(uint32_t kt) {
+    guest_free_temp(worker_stack);
+    worker_stack = 0;
+    set_sig(kt, 1);
+    pthread_cond_broadcast(&changed);
+    pthread_mutex_unlock(&gil);
+}
 static void *thread_main(void *p) {
     ThreadStart ts = *(ThreadStart *)p;
     free(p);
     pthread_mutex_lock(&gil);
+    worker_stack = ts.stack_top - ts.stack_size;
     uint32_t kt = LD32(ts.fs + 0x2C);
     while (LD32(kt + 0x18) > 0) pthread_cond_wait(&changed, &gil);
     CPU c;
@@ -452,16 +458,14 @@ static void *thread_main(void *p) {
     ST32(c.esp + 4, ts.ctx1);                                    /* StartRoutine(ctx1, ctx2) */
     ST32(c.esp + 8, ts.ctx2);
     call_ind(&c, ts.routine);
-    set_sig(kt, 1);                                              /* returning from the routine ends the thread */
-    pthread_cond_broadcast(&changed);
-    pthread_mutex_unlock(&gil);
+    finish_thread(kt);
     return NULL;
 }
 uint32_t k_PsCreateSystemThreadEx(CPU *c, const uint32_t *a) {
     (void)c;   /* ThreadHandle*, ExtraSize, KernelStackSize, TlsSize, ThreadId*, Ctx1, Ctx2, Suspended, DebugStack, Routine */
     uint32_t ssize = a[2] ? a[2] : 0x10000;
     ssize = (ssize + 0xFFF) & ~0xFFFu;
-    uint32_t stack = guest_alloc(ssize, 0x1000);
+    uint32_t stack = guest_alloc_temp(ssize, 0x1000);
     ThreadStart *ts = malloc(sizeof *ts);
     *ts = (ThreadStart){ a[9], a[5], a[6], stack + ssize, ssize, kpcr_new(stack + ssize, ssize) };
     uint32_t kt = LD32(ts->fs + 0x2C);
@@ -508,9 +512,7 @@ uint32_t k_KeQueryBasePriorityThread(CPU *c, const uint32_t *a) { (void)c; (void
 uint32_t k_KeSetDisableBoostThread(CPU *c, const uint32_t *a) { (void)c; (void)a; return 0; }
 uint32_t k_PsTerminateSystemThread(CPU *c, const uint32_t *a) {
     (void)a;
-    set_sig(cur_thread(c), 1);
-    pthread_cond_broadcast(&changed);
-    pthread_mutex_unlock(&gil);
+    finish_thread(cur_thread(c));
     pthread_exit(NULL);
 }
 uint32_t k_KeSetBasePriorityThread(CPU *c, const uint32_t *a) { (void)c; (void)a; return 0; }
@@ -632,9 +634,8 @@ static void *interrupt_thread(void *arg) {
     int hz = getenv("STW_VBHZ") ? atoi(getenv("STW_VBHZ")) : 60;
     long period = 1000000000L / (hz > 0 && hz <= 1000 ? hz : 60);
 #ifdef _WIN32
-    /* A regular condition timeout rounds to whole milliseconds. Use a
-     * high-resolution one-shot for the fractional end of each refresh,
-     * still allowing a GPU interrupt to wake us immediately. */
+    /* Sleep until the refresh deadline or the next GPU interrupt. Regular
+     * 1 ms polling can overshoot by a full tick in a background window. */
     HANDLE wake[2] = { irq_event, CreateWaitableTimerExW(NULL, NULL, 0x2, TIMER_ALL_ACCESS) };
 #endif
     struct timespec last;
@@ -648,8 +649,8 @@ static void *interrupt_thread(void *arg) {
             if (left > 0) {
                 LARGE_INTEGER due;
                 due.QuadPart = -((left + 99) / 100);
-                if (left <= 2000000 && wake[1] && SetWaitableTimer(wake[1], &due, 0, NULL, NULL, FALSE))
-                    WaitForMultipleObjects(2, wake, FALSE, 3);
+                if (wake[1] && SetWaitableTimer(wake[1], &due, 0, NULL, NULL, FALSE))
+                    WaitForMultipleObjects(2, wake, FALSE, (DWORD)(left / 1000000) + 2);
                 else WaitForSingleObject(irq_event, 1);
             }
         } else

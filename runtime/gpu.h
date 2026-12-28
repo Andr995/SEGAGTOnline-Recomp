@@ -76,6 +76,9 @@ void gpu_sync(void);               /* wait until all submitted GPU work has fini
 void gpu_wait_idle(void);          /* wait for the GPU only; the scaled textures are consumed directly */
 int gpu_clear_color_rect(uint32_t addr, uint32_t pitch, uint32_t width, uint32_t height, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uint32_t argb);
 void gpu_cpu_wrote(uint32_t addr, uint32_t bytes);   /* the CPU changed guest memory that may be a render target */
+#ifdef _WIN32
+void gpu_guest_freed(uint32_t addr, uint32_t bytes);
+#endif
 void gpu_set_bloomhq(int on);
 void gpu_set_msaa(int n);          /* debug: MSAA sample count of the scene target at run time (1 = off) */
 int gpu_res(void);                 /* current internal resolution preset: 0 original (480 lines), 1 720p, 2 1080p, 3 1440p, 4 2160p */

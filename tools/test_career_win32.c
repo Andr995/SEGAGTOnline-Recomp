@@ -2,6 +2,7 @@
  * to a locally generated PAL DLL for the two guest integration checks. */
 #include "win_compat.h"
 #include "rt.h"
+#include "kernel.h"
 #include "paths.h"
 #include "gametables.h"
 #include <stdio.h>
@@ -9,6 +10,61 @@
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"Failed: %s\n",#x); return 1; } } while (0)
 enum { CASH = 0x4e4328, STACK = 0x1100000 };
+
+extern uint32_t k_ExAllocatePoolWithTag(CPU *, const uint32_t *);
+extern uint32_t k_ExFreePool(CPU *, const uint32_t *);
+extern uint32_t k_KeSetTimer(CPU *, const uint32_t *);
+extern uint32_t k_KeSetTimerEx(CPU *, const uint32_t *);
+extern uint32_t k_KeCancelTimer(CPU *, const uint32_t *);
+extern uint32_t lib_DS_CreateSoundBuffer(CPU *, const uint32_t *);
+extern uint32_t lib_DS_SetBufferData(CPU *, const uint32_t *);
+extern uint32_t lib_DS_AddRef(CPU *, const uint32_t *);
+extern uint32_t lib_DS_Release(CPU *, const uint32_t *);
+
+/* Exercise repeated race-sized allocations before using the guest stack. */
+static int test_heap_reuse(void) {
+    uint32_t full[] = {48u << 20, 0}, block[] = {1u << 20, 0};
+    uint32_t base = k_ExAllocatePoolWithTag(NULL, full);
+    CHECK(base == (16u << 20));
+    for (int i = 0; i < 256; ++i) {
+        uint32_t p = k_ExAllocatePoolWithTag(NULL, block);
+        CHECK(p == (64u << 20) && G[p] == 0 && G[p + block[0] - 1] == 0);
+        G[p] = G[p + block[0] - 1] = 0xaa;
+        k_ExFreePool(NULL, &p);
+    }
+    k_ExFreePool(NULL, &base);
+    uint32_t low = k_ExAllocatePoolWithTag(NULL, block);
+    CHECK(low == base);
+    k_ExFreePool(NULL, &low);
+    uint32_t timer[] = {0x900000, (uint32_t)-10000, UINT32_MAX, 0, 0};
+    CHECK(k_KeSetTimer(NULL, timer) == 0);
+    for (int i = 0; i < 4096; ++i) CHECK(k_KeSetTimerEx(NULL, timer) == 1);
+    CHECK(k_KeCancelTimer(NULL, timer) == 1);
+    /* A timer rearm must not consume any of the now-free guest RAM. */
+    for (int i = 0; i < 128; ++i) {
+        uint32_t stack = guest_alloc_temp(0x10000, 0x1000);
+        CHECK(stack == base && !G[stack]);
+        G[stack] = 1;
+        guest_free_temp(stack);
+    }
+    /* A buffer can switch to guest-owned audio. Release only the driver's
+     * storage, and only when the last reference is gone. */
+    uint32_t data = guest_alloc_temp(4096, 16);
+    uint32_t create[] = {0, 0x900100, 0x900200, 0};
+    ST32RAW(create[1] + 8, 4096);
+    for (int i = 0; i < 256; ++i) {
+        CHECK(lib_DS_CreateSoundBuffer(NULL, create) == 0);
+        uint32_t sound[] = {LD32(create[2]), data, 4096};
+        CHECK(sound[0] == data + 8192);
+        CHECK(lib_DS_SetBufferData(NULL, sound) == 0);
+        CHECK(lib_DS_AddRef(NULL, sound) == 2);
+        CHECK(lib_DS_Release(NULL, sound) == 1);
+        CHECK(lib_DS_Release(NULL, sound) == 0);
+    }
+    guest_free_temp(data);
+    puts("Guest heap, stacks, timers and DirectSound reuse passed.");
+    return 0;
+}
 
 static int test_dispatch(void) {
     CPU cpu = {0};
@@ -50,8 +106,9 @@ int test_career(void) {
     CHECK(CreateDirectoryA("save/P1",NULL));
     FILE *f=fopen("save/P1/marker","wb");
     CHECK(f && fputc('a',f)=='a' && !fclose(f));
-    G=calloc(1,32u<<20);
-    CHECK(G && !strcmp(career_save_dir(),"save"));
+    G=calloc(1,65u<<20);
+    CHECK(G && !test_heap_reuse());
+    CHECK(!strcmp(career_save_dir(),"save"));
     career_balance_write(0x69950,1300000);
     CHECK(career_balance_read()==1300000);
     CHECK(career_begin(1000000,1));

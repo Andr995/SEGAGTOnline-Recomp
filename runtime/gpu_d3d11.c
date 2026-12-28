@@ -117,8 +117,9 @@ typedef struct {
     uint32_t guest_format;
     ID3D11Texture2D *snapshot;
     ID3D11ShaderResourceView *snapshot_srv;
-    uint64_t face_revision;
+    uint64_t face_revision, last_use;
 } Target;
+static uint64_t surface_clock;
 static uint64_t face_epoch;
 static void mark_face(Target *tg) {
     if ((tg->guest_format & 15) == 3) tg->face_revision = ++face_epoch;
@@ -167,7 +168,7 @@ static struct {
     uint32_t age, frame, tile[DXR_TILE*DXR_TILE];
 } tex_cache[TEX_CACHE_SZ];
 static uint32_t tex_clock;
-static struct { uint64_t k; ID3D11Texture2D *tex; ID3D11DepthStencilView *dsv; ID3D11ShaderResourceView *srv; } dep_cache[DEP_CACHE_SZ];
+static struct { uint64_t k, last_use; uint32_t addr; ID3D11Texture2D *tex; ID3D11DepthStencilView *dsv; ID3D11ShaderResourceView *srv; } dep_cache[DEP_CACHE_SZ];
 static ID3D11PixelShader *race_ps[2];
 static ID3D11Buffer *race_cb;
 static struct {
@@ -179,13 +180,14 @@ static struct {
 
 #include "temporal.h"
 
+static void release_depth(int i) {
+    if (dep_cache[i].srv) ID3D11ShaderResourceView_Release(dep_cache[i].srv);
+    if (dep_cache[i].dsv) ID3D11DepthStencilView_Release(dep_cache[i].dsv);
+    if (dep_cache[i].tex) ID3D11Texture2D_Release(dep_cache[i].tex);
+    memset(&dep_cache[i], 0, sizeof dep_cache[i]);
+}
 static void clear_depth_cache(void) {
-    for (int i = 0; i < DEP_CACHE_SZ; i++) {
-        if (dep_cache[i].srv) ID3D11ShaderResourceView_Release(dep_cache[i].srv);
-        if (dep_cache[i].dsv) ID3D11DepthStencilView_Release(dep_cache[i].dsv);
-        if (dep_cache[i].tex) ID3D11Texture2D_Release(dep_cache[i].tex);
-        memset(&dep_cache[i], 0, sizeof dep_cache[i]);
-    }
+    for (int i = 0; i < DEP_CACHE_SZ; i++) release_depth(i);
 }
 
 static ID3D11Buffer *make_cbuffer(UINT bytes) {
@@ -471,6 +473,13 @@ static struct {
     ID3D11SamplerState *smps[5];
     ID3D11ShaderResourceView *srvs[4];
     D3D11_PRIMITIVE_TOPOLOGY topology;
+    D3D11_VIEWPORT viewport;
+    D3D11_RECT scissor;
+    ID3D11RasterizerState *rs;
+    ID3D11DepthStencilState *ds;
+    UINT stencil;
+    ID3D11BlendState *blend;
+    float factor[4];
 } bound;
 void gpu_d3d11_lock(void)   { pthread_mutex_lock(&gpu_lock); bound.valid = 0; }
 void gpu_d3d11_unlock(void) { pthread_mutex_unlock(&gpu_lock); }
@@ -605,7 +614,9 @@ void gpu_fence(uint32_t addr, uint32_t value) {
     poll_queries_locked(0);
     if (host12_queue()) {
         if (nfences>=4096) poll_queries_locked(1);
-        end_pass();
+        /* A progress marker orders draws but does not sample the image.
+         * Keep drawing into MSAA across markers. Sampling, scanout and
+         * readback resolve it before accessing the single-sample copy. */
         ID3D11DeviceContext_Flush(ctx);
         draws_unflushed=0;
         uint64_t seq=++cur_seq;
@@ -653,15 +664,23 @@ void gpu_wait_idle(void) {
 }
 void gpu_sync_fences(void) {
     pthread_mutex_lock(&fence_lock);
-    int pend = nfences > 0;
+    uint64_t pending = nfences ? fences[nfences - 1].seq : 0;
     pthread_mutex_unlock(&fence_lock);
-    if (pend && host12_queue()) {
-        // The ISR needs the submitted semaphores only. A second flush here
-        // would also wait for later, unrelated work in the presentation queue.
+    if (pending && host12_queue()) {
+        /* Wait for the markers already submitted at interrupt time. Do not
+         * block the render thread or include newer work in this wait. Only
+         * the D3D12 fence itself can be queried outside the context lock. */
+        struct timespec a, b;
+        clock_gettime(CLOCK_MONOTONIC, &a);
+        uint64_t completed = host12_completed(pending);
         pthread_mutex_lock(&gpu_lock);
-        poll_queries_locked(1);
+        if (completed > done_seq) done_seq = completed;
+        if (nfences && done_seq >= fences[0].seq) fence_drain(done_seq);
+        clock_gettime(CLOCK_MONOTONIC, &b);
+        gpu_wait_n[3]++;
+        gpu_wait_ns[3] += (b.tv_sec - a.tv_sec) * 1000000000ll + b.tv_nsec - a.tv_nsec;
         pthread_mutex_unlock(&gpu_lock);
-    } else if (pend) gpu_wait_idle();
+    } else if (pending) gpu_wait_idle();
 }
 void gpu_sync(void) {
     pthread_mutex_lock(&gpu_lock);
@@ -671,7 +690,10 @@ void gpu_sync(void) {
 
 /* ---- render targets ---- */
 static Target *find_target(uint32_t addr) {
-    for (int i = 0; i < ntargets; i++) if (targets[i].addr == addr) return &targets[i];
+    for (int i = 0; i < ntargets; i++) if (targets[i].addr == addr && targets[i].tex1x) {
+        targets[i].last_use = ++surface_clock;
+        return &targets[i];
+    }
     return NULL;
 }
 
@@ -800,17 +822,25 @@ static Target *ensure_color_target(uint32_t addr, uint32_t pitch, uint32_t width
 #endif
         resolve_target(tg);
         release_target_gpu(tg, 0);
-    } else if (ntargets < 64) {
-        tg = &targets[ntargets++];
-        memset(tg, 0, sizeof *tg);
     } else {
+        /* Recycle a retired slot before growing the table. On a full table
+         * avoid thrashing slot zero on every alternating draw. */
+        int i = 0;
+        while (i < ntargets && targets[i].tex1x) ++i;
+        if (i == 64) {
+            i = 0;
+            for (int j = 1; j < ntargets; ++j)
+                if (targets[j].last_use < targets[i].last_use) i = j;
 #ifdef STW_PROFILE
-        if (nv2a_racing() && nv2a_frame_count() % 60 == 0)
-            fprintf(stderr, "[evict] %x %ux%u/%u fmt %x replaces %x\n",addr,width,height,pitch,fmt,targets[0].addr);
+            if (nv2a_racing() && nv2a_frame_count() % 60 == 0)
+                fprintf(stderr, "[evict] %x %ux%u/%u fmt %x replaces %x\n",addr,width,height,pitch,fmt,targets[i].addr);
 #endif
-        tg = &targets[0];
-        resolve_target(tg);
-        release_target_gpu(tg, 0);
+            resolve_target(&targets[i]);
+            release_target_gpu(&targets[i], 0);
+        } else if (i == ntargets) ++ntargets;
+        tg = &targets[i];
+        memset(tg, 0, sizeof *tg);
+        tg->last_use = ++surface_clock;
     }
 
     D3D11_TEXTURE2D_DESC td;
@@ -884,16 +914,18 @@ static ID3D11DepthStencilView *depth_target(uint32_t addr, uint32_t w, uint32_t 
     uint64_t key = h64w(h64w(h64w(h64w(2, addr), sw), sh), ms ? gmsaa : 1);
     int free_i = -1;
     for (int i = 0; i < DEP_CACHE_SZ; i++) {
-        if (dep_cache[i].tex && dep_cache[i].k == key) return dep_cache[i].dsv;
+        if (dep_cache[i].tex && dep_cache[i].k == key) {
+            dep_cache[i].last_use = ++surface_clock;
+            return dep_cache[i].dsv;
+        }
         if (!dep_cache[i].tex && free_i < 0) free_i = i;
     }
     if (!create) return NULL;
     if (free_i < 0) {
         free_i = 0;
-        ID3D11DepthStencilView_Release(dep_cache[0].dsv);
-        if (dep_cache[0].srv) ID3D11ShaderResourceView_Release(dep_cache[0].srv);
-        dep_cache[0].srv = NULL;
-        ID3D11Texture2D_Release(dep_cache[0].tex);
+        for (int j = 1; j < DEP_CACHE_SZ; ++j)
+            if (dep_cache[j].last_use < dep_cache[free_i].last_use) free_i = j;
+        release_depth(free_i);
     }
     D3D11_TEXTURE2D_DESC td;
     memset(&td, 0, sizeof td);
@@ -921,6 +953,8 @@ static ID3D11DepthStencilView *depth_target(uint32_t addr, uint32_t w, uint32_t 
         ID3D11Device_CreateShaderResourceView(dev, (ID3D11Resource *)tex, &sd, &dep_cache[free_i].srv);
     }
     dep_cache[free_i].k = key;
+    dep_cache[free_i].addr = addr;
+    dep_cache[free_i].last_use = ++surface_clock;
     dep_cache[free_i].tex = tex;
     dep_cache[free_i].dsv = dsv;
     return dsv;
@@ -1017,16 +1051,35 @@ int gpu_clear_color_rect(uint32_t addr, uint32_t pitch, uint32_t width, uint32_t
     return ok;
 }
 
-void gpu_cpu_wrote(uint32_t addr, uint32_t bytes) {
+static void invalidate_guest_range(uint32_t addr, uint32_t bytes, int freed) {
     pthread_mutex_lock(&gpu_lock);
-    for (int i = 0; i < ntargets; i++)
-        if (addr < targets[i].addr + targets[i].pitch * targets[i].h && targets[i].addr < addr + bytes) {
-            targets[i].stale = 1;
-            mark_face(&targets[i]);
-            targets[i].dirty = 0;
+    uint64_t end = (uint64_t)addr + bytes;
+    for (int i = 0; i < ntargets; i++) {
+        Target *tg = &targets[i];
+        uint64_t limit = tg->addr + (uint64_t)tg->pitch * tg->h;
+        if (!tg->tex1x || addr >= limit || tg->addr >= end) continue;
+        mark_face(tg);
+        tg->dirty = 0;
+        tg->stale = 1;
+        if (freed && addr <= tg->addr && limit <= end) {
+            bound.valid = 0;
+            release_target_gpu(tg, 0);
+            memset(tg, 0, sizeof *tg);
         }
+    }
+    if (freed) {
+        while (ntargets && !targets[ntargets - 1].tex1x) --ntargets;
+        for (int i = 0; i < DEP_CACHE_SZ; i++) {
+            if (dep_cache[i].tex && dep_cache[i].addr >= addr && dep_cache[i].addr < end) {
+                bound.valid = 0;
+                release_depth(i);
+            }
+        }
+    }
     pthread_mutex_unlock(&gpu_lock);
 }
+void gpu_cpu_wrote(uint32_t addr, uint32_t bytes) { invalidate_guest_range(addr, bytes, 0); }
+void gpu_guest_freed(uint32_t addr, uint32_t bytes) { invalidate_guest_range(addr, bytes, 1); }
 
 void gpu_set_msaa(int n) {
     if (!gpu_ready()) return;
@@ -1119,6 +1172,8 @@ void *gpu_scanout_texture(uint32_t addr, uint32_t w, uint32_t h, uint32_t *tw, u
     Target *tg = find_target(addr);
     if (tg && tg->hi_srv && tg->scale == gscale && tg->w == w && tg->h == h && !tg->stale) {
         end_pass();
+        /* The guest can free this surface between scanout and present. */
+        ID3D11ShaderResourceView_AddRef(tg->hi_srv);
         r = (void *)tg->hi_srv;
         *tw = scaled_x(w, w, h); *th = scaled_y(h,w,h);
     }
@@ -1456,7 +1511,13 @@ static ID3D11ShaderResourceView *get_texture(const GpuTex *t, int *needs_end_pas
 
     int slot = -1, oldest = 0;
     uint32_t oldest_age = UINT32_MAX;
-    uint32_t start = (uint32_t)(key % TEX_CACHE_SZ);
+    /* Aligned addresses with the same format and dimensions otherwise
+     * compete for the same 16 slots even when most of the cache is free. */
+    uint32_t mix = (uint32_t)(key ^ (key >> 32));
+    mix ^= mix >> 16;
+    mix *= 0x7feb352du;
+    mix ^= mix >> 15;
+    uint32_t start = mix % TEX_CACHE_SZ;
     for (int n = 0; n < 16; n++) {
         uint32_t idx = (start + n) % TEX_CACHE_SZ;
         if (tex_cache[idx].tex && tex_cache[idx].k == key) {
@@ -2061,7 +2122,10 @@ void gpu_draw(const GpuDraw *d_in) {
     uint32_t hw = scaled_x(d->width, d->width, d->height), hh = scaled_y(d->height,d->width,d->height);
     D3D11_VIEWPORT vp = { 0.f, 0.f, (float)hw, (float)hh, 0.f, 1.f };
     hud_viewport(&vp, widget);
-    ID3D11DeviceContext_RSSetViewports(ctx, 1, &vp);
+    if (!bound.valid || memcmp(&vp, &bound.viewport, sizeof vp)) {
+        ID3D11DeviceContext_RSSetViewports(ctx, 1, &vp);
+        bound.viewport = vp;
+    }
     {
         uint32_t cw = d->clip_w ? d->clip_w : d->width, ch = d->clip_h ? d->clip_h : d->height;
         uint32_t sx = d->clip_x, sy = d->clip_y;
@@ -2069,11 +2133,23 @@ void gpu_draw(const GpuDraw *d_in) {
         if (sy + ch > d->height) ch = d->height > sy ? d->height - sy : 0;
         D3D11_RECT sr = { (LONG)scaled_x(sx, d->width, d->height), (LONG)scaled_y(sy,d->width,d->height),
                           (LONG)scaled_x(sx + cw, d->width, d->height), (LONG)scaled_y(sy+ch,d->width,d->height) };
-        ID3D11DeviceContext_RSSetScissorRects(ctx, 1, &sr);
+        if (!bound.valid || memcmp(&sr, &bound.scissor, sizeof sr)) {
+            ID3D11DeviceContext_RSSetScissorRects(ctx, 1, &sr);
+            bound.scissor = sr;
+        }
     }
 
-    ID3D11DeviceContext_RSSetState(ctx, get_rs_state(d, use_ms, noclamp));
-    ID3D11DeviceContext_OMSetDepthStencilState(ctx, get_ds_state(d), d->stencil_ref);
+    ID3D11RasterizerState *rs = get_rs_state(d, use_ms, noclamp);
+    if (!bound.valid || rs != bound.rs) {
+        ID3D11DeviceContext_RSSetState(ctx, rs);
+        bound.rs = rs;
+    }
+    ID3D11DepthStencilState *ds = get_ds_state(d);
+    if (!bound.valid || ds != bound.ds || d->stencil_ref != bound.stencil) {
+        ID3D11DeviceContext_OMSetDepthStencilState(ctx, ds, d->stencil_ref);
+        bound.ds = ds;
+        bound.stencil = d->stencil_ref;
+    }
     {
         float bf[4] = { 1.f, 1.f, 1.f, 1.f };
         if (d->blend_enable) {
@@ -2085,7 +2161,12 @@ void gpu_draw(const GpuDraw *d_in) {
                 bf[0] = bf[1] = bf[2] = bf[3] = a;
             else { bf[0] = r; bf[1] = g; bf[2] = b; bf[3] = a; }
         }
-        ID3D11DeviceContext_OMSetBlendState(ctx, get_blend_state(d), bf, 0xFFFFFFFFu);
+        ID3D11BlendState *blend = get_blend_state(d);
+        if (!bound.valid || blend != bound.blend || memcmp(bf, bound.factor, sizeof bf)) {
+            ID3D11DeviceContext_OMSetBlendState(ctx, blend, bf, 0xFFFFFFFFu);
+            bound.blend = blend;
+            memcpy(bound.factor, bf, sizeof bf);
+        }
     }
 
     /* Upload vertices */
